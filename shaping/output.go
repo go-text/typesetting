@@ -216,13 +216,14 @@ func (o *Output) RecomputeAdvance() {
 // endDir is the direction determining the visual end of the line containing o.
 // It is normally the paragraph direction, but for a line whose runs all share
 // one direction it is that direction instead. If endDir differs from o's
-// Direction, this method has no effect because the trailing space in this run
-// is internal to the line.
+// Direction, this method removes only the resolved
+// bidi whitespace that UAX #9 L1 moves to the line end.
 //
 // TODO: should we take into account multiple spaces ?
 func (o *Output) advanceSpaceAware(endDir di.Direction, text []rune) fixed.Int26_6 {
 	L := len(o.Glyphs)
-	if L == 0 || endDir.Axis() != o.Direction.Axis() || endDir.Progression() != o.Direction.Progression() {
+	sameProgression := endDir.Progression() == o.Direction.Progression()
+	if L == 0 || endDir.Axis() != o.Direction.Axis() || (!sameProgression && o.Level == 0) {
 		return o.Advance
 	}
 
@@ -234,7 +235,19 @@ func (o *Output) advanceSpaceAware(endDir di.Direction, text []rune) fixed.Int26
 		lastG = o.Glyphs[0]
 	}
 	if o.isWhitespace(lastG, text) {
+		if !sameProgression {
+			// L1 cannot split a cluster or reset non-L1 spaces such as NBSP.
+			start := lastG.TextIndex()
+			for _, r := range text[start : start+lastG.RunesCount()] {
+				if !isBidiWhitespace(r) {
+					return o.Advance
+				}
+			}
+		}
 		return o.Advance - lastG.Advance
+	}
+	if !sameProgression {
+		return o.Advance
 	}
 	return o.Advance - lastG.endLetterSpacing
 }
