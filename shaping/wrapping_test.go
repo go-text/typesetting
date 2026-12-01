@@ -2270,32 +2270,27 @@ func TestGraphemeBreakingRegression(t *testing.T) {
 }
 
 func BenchmarkMapping(b *testing.B) {
-	type wrapfunc func(di.Direction, Range, []Glyph, []glyphIndex) []glyphIndex
 	for _, langInfo := range benchLangs {
 		for _, size := range []int{10, 100, 1000} {
-			for impl, f := range map[string]wrapfunc{
-				"v3": mapRunesToClusterIndices,
-			} {
-				b.Run(fmt.Sprintf("%drunes-%s-%s", size, langInfo.name, impl), func(b *testing.B) {
-					var shaper HarfbuzzShaper
-					out := shaper.Shape(Input{
-						Text:      langInfo.text[:size],
-						RunStart:  0,
-						RunEnd:    size,
-						Direction: langInfo.dir,
-						Face:      langInfo.face,
-						Size:      16 * 72,
-						Script:    langInfo.script,
-						Language:  langInfo.lang,
-					})
-					var m []glyphIndex
-					b.ResetTimer()
-					for i := 0; i < b.N; i++ {
-						m = f(out.Direction, out.Runes, out.Glyphs, m)
-					}
-					_ = m
+			b.Run(fmt.Sprintf("%drunes-%s", size, langInfo.name), func(b *testing.B) {
+				var shaper HarfbuzzShaper
+				out := shaper.Shape(Input{
+					Text:      langInfo.text[:size],
+					RunStart:  0,
+					RunEnd:    size,
+					Direction: langInfo.dir,
+					Face:      langInfo.face,
+					Size:      16 * 72,
+					Script:    langInfo.script,
+					Language:  langInfo.lang,
 				})
-			}
+				var m []glyphIndex
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					m = mapRunesToClusterIndices(out.Direction, out.Runes, out.Glyphs, m)
+				}
+				_ = m
+			})
 		}
 	}
 }
