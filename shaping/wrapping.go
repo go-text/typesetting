@@ -930,7 +930,6 @@ func (l *LineWrapper) resetTrailingBidiWhitespace(line Line) Line {
 			i++
 		}
 		if run.Direction.Progression() != l.config.Direction.Progression() {
-			run.Glyphs = slices.Clone(run.Glyphs)
 			slices.Reverse(run.Glyphs)
 			run.Direction.SetProgression(l.config.Direction.Progression())
 		}
