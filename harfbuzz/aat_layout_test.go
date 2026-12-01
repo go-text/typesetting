@@ -4,6 +4,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype/tables"
 	tu "github.com/go-text/typesetting/testutils"
 )
@@ -57,4 +58,20 @@ func TestAatHas(t *testing.T) {
 
 	trak := openFontFile(t, "fonts/aat-trak.ttf")
 	tu.Assert(t, !trak.Trak.IsEmpty())
+}
+
+func TestAatSubstitutedMarkAdvance(t *testing.T) {
+	f := openFontFile(t, "fonts/aat-morx.ttf")
+	f.GDEF.GlyphClassDef = tables.ClassDef1{StartGlyphID: 2, ClassValueArray: []uint16{3}}
+	buffer := NewBuffer()
+	buffer.Info = []GlyphInfo{{Glyph: 1}, {Glyph: 1}}
+	buffer.Pos = []GlyphPosition{{XAdvance: 800}, {XAdvance: 800}}
+
+	ctx := newAatApplyContext(nil, NewFont(font.NewFace(f)), buffer)
+	ctx.replaceGlyphInplace(1, 2)
+	zeroMarkWidthsByGdef(buffer, false)
+
+	if got := buffer.Pos[1].XAdvance; got != 0 {
+		t.Fatalf("substituted mark advance = %d, want 0", got)
+	}
 }

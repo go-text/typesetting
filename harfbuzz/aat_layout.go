@@ -477,6 +477,7 @@ func newAatApplyContext(plan *otShapePlan, font *Font, buffer *Buffer) *aatApply
 	out.plan = plan
 	out.font = font
 	out.face = font.face
+	out.gdef = font.face.GDEF
 	out.buffer = buffer
 	return &out
 }
