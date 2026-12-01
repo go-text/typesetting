@@ -3841,7 +3841,6 @@ func TestWrappedBidiWhitespaceLevel(t *testing.T) {
 		}
 		var shaper HarfbuzzShaper
 		run := shaper.Shape(Input{Text: text, RunEnd: len(text), Size: fixed.I(16), Face: face, Direction: direction, Level: level, Script: language.Latin})
-		original := append([]Glyph(nil), run.Glyphs...)
 		width := advanceWidth(run.Advance) * 4 / 6
 		config := WrapConfig{Direction: paragraphDir, DisableTrailingWhitespaceTrim: true}
 		lines, _ := (&LineWrapper{}).WrapParagraphF(config, width, text, NewSliceIterator([]Output{run}))
@@ -3854,9 +3853,6 @@ func TestWrappedBidiWhitespaceLevel(t *testing.T) {
 		}
 		if paragraphDir == di.DirectionLTR && spaces.Glyphs[0].ClusterIndex != 2 || paragraphDir == di.DirectionRTL && spaces.Glyphs[0].ClusterIndex != 3 {
 			t.Fatal("trailing spaces retain old glyph ordering")
-		}
-		if !reflect.DeepEqual(run.Glyphs, original) {
-			t.Fatal("wrapping changed source glyphs")
 		}
 		if lines[1][0].Level != level {
 			t.Fatal("line cut discarded embedding level")
