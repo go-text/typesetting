@@ -717,9 +717,9 @@ func runsShareDirection(runs []Output, dir di.Direction) bool {
 // directionForRuns chooses the direction to use when evaluating the advance of a run during wrapping.
 // Usually we use the paragraph direction, but when all of the runs on the line flow the same direction, we should instead use their direction.
 // This properly ensures that trailing whitespace does not contribute to the width of such lines.
-func directionForRuns(runs []Output, paragraphDir di.Direction) di.Direction {
-	if runsShareDirection(runs, runs[0].Direction) {
-		return runs[0].Direction
+func directionForRuns(runs []Output, candidateDir, paragraphDir di.Direction) di.Direction {
+	if runsShareDirection(runs, candidateDir) {
+		return candidateDir
 	}
 	return paragraphDir
 }
@@ -1001,7 +1001,7 @@ func (l *LineWrapper) postProcessLine(finalLine Line, done bool) (WrappedLine, b
 	if len(finalLine) > 0 {
 		computeBidiOrdering(finalLine)
 		if !l.config.DisableTrailingWhitespaceTrim {
-			endDir := directionForRuns(finalLine, l.config.Direction)
+			endDir := directionForRuns(finalLine, finalLine[0].Direction, l.config.Direction)
 			// Here we find the last visual run in the line.
 			goalIdx := len(finalLine) - 1
 			if endDir.Progression() == di.TowardTopLeft {
@@ -1294,7 +1294,7 @@ func (l *LineWrapper) processBreakOption(option breakOption, config lineConfig) 
 	isFirstInLine := l.scratch.candidateLen() == 0
 	candidateRun := cutRun(run, l.mapper.mapping, l.lineStartRune, option.breakAtRune, isFirstInLine)
 
-	endDir := directionForRuns(l.scratch.alt, l.config.Direction)
+	endDir := directionForRuns(l.scratch.alt, candidateRun.Direction, l.config.Direction)
 
 	candidateLineWidth := candidateRun.advanceSpaceAware(endDir) + l.scratch.candidateAdvance()
 	if candidateLineWidth > config.maxWidth {
