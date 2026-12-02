@@ -703,6 +703,27 @@ func (w *wrapBuffer) candidateAdvance() fixed.Int26_6 {
 	return w.altAdvance
 }
 
+// runsShareDirection reports whether every run in runs has the provided
+// direction. An empty slice trivially matches.
+func runsShareDirection(runs []Output, dir di.Direction) bool {
+	for _, run := range runs {
+		if run.Direction != dir {
+			return false
+		}
+	}
+	return true
+}
+
+// directionForRuns chooses the direction to use when evaluating the advance of a run during wrapping.
+// Usually we use the paragraph direction, but when all of the runs on the line flow the same direction, we should instead use their direction.
+// This properly ensures that trailing whitespace does not contribute to the width of such lines.
+func directionForRuns(runs []Output, candidateDir, paragraphDir di.Direction) di.Direction {
+	if runsShareDirection(runs, candidateDir) {
+		return candidateDir
+	}
+	return paragraphDir
+}
+
 // markCandidateBest marks that the current line wrapping candidate is the best
 // known line wrapping candidate with the given suffixes. Providing suffixes does
 // not modify the current candidate, but does ensure that the "best" candidate ends
@@ -980,9 +1001,10 @@ func (l *LineWrapper) postProcessLine(finalLine Line, done bool) (WrappedLine, b
 	if len(finalLine) > 0 {
 		computeBidiOrdering(finalLine)
 		if !l.config.DisableTrailingWhitespaceTrim {
+			endDir := directionForRuns(finalLine, finalLine[0].Direction, l.config.Direction)
 			// Here we find the last visual run in the line.
 			goalIdx := len(finalLine) - 1
-			if l.config.Direction.Progression() == di.TowardTopLeft {
+			if endDir.Progression() == di.TowardTopLeft {
 				goalIdx = 0
 			}
 			for logicalIdx, run := range finalLine {
@@ -997,7 +1019,7 @@ func (l *LineWrapper) postProcessLine(finalLine Line, done bool) (WrappedLine, b
 			// zeroes its advance if it is whitespace.
 			if L := len(finalVisualRun.Glyphs); L > 0 {
 				var finalVisualGlyph *Glyph
-				if l.config.Direction.Progression() == di.FromTopLeft {
+				if endDir.Progression() == di.FromTopLeft {
 					finalVisualGlyph = &finalVisualRun.Glyphs[L-1]
 				} else {
 					finalVisualGlyph = &finalVisualRun.Glyphs[0]
@@ -1271,7 +1293,10 @@ func (l *LineWrapper) processBreakOption(option breakOption, config lineConfig) 
 	}
 	isFirstInLine := l.scratch.candidateLen() == 0
 	candidateRun := cutRun(run, l.mapper.mapping, l.lineStartRune, option.breakAtRune, isFirstInLine)
-	candidateLineWidth := candidateRun.advanceSpaceAware(l.config.Direction) + l.scratch.candidateAdvance()
+
+	endDir := directionForRuns(l.scratch.alt, candidateRun.Direction, l.config.Direction)
+
+	candidateLineWidth := candidateRun.advanceSpaceAware(endDir) + l.scratch.candidateAdvance()
 	if candidateLineWidth > config.maxWidth {
 		// The run doesn't fit on the line.
 		if !l.scratch.hasBest() {
