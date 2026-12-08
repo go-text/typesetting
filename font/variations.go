@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/go-text/typesetting/font/opentype/tables"
 )
@@ -586,8 +585,8 @@ func (fv fvar) getDesignCoords(variations []Variation, designCoords []float32) {
 }
 
 // normalize based on the [min,def,max] values for the axis to be [-1,0,1].
-func (fv fvar) normalizeCoordinates(coords []float32) []VarCoord {
-	normalized := make([]VarCoord, len(coords))
+func (fv fvar) normalizeCoordinates(coords []float32) []float32 {
+	normalized := make([]float32, len(coords))
 	for i, a := range fv {
 		coord := coords[i]
 
@@ -599,14 +598,14 @@ func (fv fvar) normalizeCoordinates(coords []float32) []VarCoord {
 		}
 
 		if coord < a.Default {
-			coord = -(coord - a.Default) / (a.Minimum - a.Default)
+			coord = (coord - a.Default) / (a.Default - a.Minimum)
 		} else if coord > a.Default {
 			coord = (coord - a.Default) / (a.Maximum - a.Default)
 		} else {
 			coord = 0
 		}
 
-		normalized[i] = VarCoord(math.Round(float64(coord * 16384))) // 1 << 14
+		normalized[i] = coord
 	}
 	return normalized
 }
@@ -623,12 +622,19 @@ func (f *Font) NormalizeVariations(coords []float32) []VarCoord {
 	// Axis normalization is a two-stage process.  First we normalize
 	// based on the [min,def,max] values for the axis to be [-1,0,1].
 	// Then, if there's an `avar' table, we renormalize this range.
+	//
+	// As in hb_ot_var_normalize_coords, the coordinates are rounded to
+	// 16.16 fixed point, mapped by 'avar' in that precision, and only then
+	// rounded to 2.14, so that the result matches HarfBuzz.
 	normalized := f.fvar.normalizeCoordinates(coords)
-
-	// now applying 'avar'
-	for i, av := range f.avar.AxisSegmentMaps {
-		normalized[i] = av.Map(normalized[i])
+	out := make([]VarCoord, len(normalized))
+	for i, v := range normalized {
+		fixed := int32(round32(v * 65536))
+		if i < len(f.avar.AxisSegmentMaps) {
+			mapped := f.avar.AxisSegmentMaps[i].MapFloat(float32(fixed) / 65536)
+			fixed = int32(round32(mapped * 65536))
+		}
+		out[i] = VarCoord((fixed + 2) >> 2)
 	}
-
-	return normalized
+	return out
 }

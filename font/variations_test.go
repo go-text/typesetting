@@ -28,7 +28,7 @@ func TestVar(t *testing.T) {
 		{200, -16384},
 		{206, -16117},
 		{400, 0},
-		{450, 1529},
+		{450, 1530},
 		{600, 6014},
 	} {
 		coords := font.NormalizeVariations([]float32{test.design})
@@ -53,8 +53,8 @@ func TestVar(t *testing.T) {
 		design     float32
 		normalized VarCoord
 	}{
-		{200, 1310},
-		{301, 2672},
+		{200, 1311},
+		{301, 2674},
 		{400, 6390},
 		{401.2, 6423},
 	} {
@@ -113,19 +113,19 @@ func TestNormalizeVar(t *testing.T) {
 		{Tag: ot.MustNewTag("wdth"), Value: 60},
 	}
 	coords := tf.normalizeCoordinates(tf.getDesignCoordsDefault(vars))
-	tu.Assert(t, reflect.DeepEqual(coords, []VarCoord{tables.NewCoord(-1)}))
+	tu.Assert(t, reflect.DeepEqual(coords, []float32{-1}))
 
 	vars = []Variation{
 		{Tag: ot.MustNewTag("wdth"), Value: 30},
 	}
 	coords = tf.normalizeCoordinates(tf.getDesignCoordsDefault(vars))
-	tu.Assert(t, reflect.DeepEqual(coords, []VarCoord{tables.NewCoord(-1)}))
+	tu.Assert(t, reflect.DeepEqual(coords, []float32{-1}))
 
 	vars = []Variation{
 		{Tag: ot.MustNewTag("wdth"), Value: 700},
 	}
 	coords = tf.normalizeCoordinates(tf.getDesignCoordsDefault(vars))
-	tu.Assert(t, reflect.DeepEqual(coords, []VarCoord{tables.NewCoord(1)}))
+	tu.Assert(t, reflect.DeepEqual(coords, []float32{1}))
 }
 
 func TestAdvanceHVar(t *testing.T) {
@@ -335,7 +335,7 @@ func TestCFF2Var(t *testing.T) {
 			Coord: 301,
 			Extents: []extent{
 				{1, [4]int{0, 0, 0, 0}},
-				{66, [4]int{63, 547, 398, -560}},
+				{66, [4]int{63, 547, 399, -560}}, // 2674 normalized, as HarfBuzz 14.5
 				{70, [4]int{56, 547, 440, -560}},
 				{77, [4]int{100, 795, 111, -808}},
 				{78, [4]int{100, 547, 713, -547}},
@@ -818,4 +818,37 @@ func TestGvarInvalidSerializedData(t *testing.T) {
 	points := make([]contourPoint, phantomCount)
 	gv.applyDeltasToPoints(0, []VarCoord{0, 8192}, points)
 	tu.Assert(t, points[0].X == 0)
+}
+
+func TestNormalizeVariationsMatchesHarfBuzz(t *testing.T) {
+	// The design coordinate is normalized in float, rounded to 16.16, mapped
+	// by 'avar' and rounded to 2.14, as hb_ot_var_normalize_coords does.
+	// Expected values are from hb_font_set_variations.
+	font := loadFont(t, "common/Commissioner-VF.ttf")
+	for _, test := range []struct {
+		wght       float32
+		normalized VarCoord
+	}{
+		{150, 690},
+		{333.3, 3449},
+		{517, 6847},
+		{777.7, 12654},
+		{860, 15177},
+	} {
+		coords := font.NormalizeVariations([]float32{test.wght, 0, 0, 0})
+		tu.AssertC(t, coords[0] == test.normalized, fmt.Sprintf("wght %g: %d != %d", test.wght, coords[0], test.normalized))
+	}
+}
+
+func TestSegmentMapsMapFloat(t *testing.T) {
+	sm := tables.SegmentMaps{AxisValueMaps: []tables.AxisValueMap{
+		{FromCoordinate: -1 << 14, ToCoordinate: -1 << 14},
+		{FromCoordinate: 0, ToCoordinate: 0},
+		{FromCoordinate: 1 << 13, ToCoordinate: 1 << 12},
+		{FromCoordinate: 1 << 14, ToCoordinate: 1 << 14},
+	}}
+	tu.Assert(t, sm.MapFloat(-0.5) == -0.5)
+	tu.Assert(t, sm.MapFloat(0.5) == 0.25)
+	tu.Assert(t, sm.MapFloat(0.25) == 0.125)
+	tu.Assert(t, sm.MapFloat(0.75) == 0.625)
 }
