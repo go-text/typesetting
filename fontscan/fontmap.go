@@ -451,8 +451,9 @@ func (fm *FontMap) buildCandidates() {
 	{
 		candidates := fm.database.selectByFamilyWithSubs(fm.query.Families, fm.script, fm.cribleBuffer, &fm.footprintsBuffer)
 
-		// select the correct aspects
-		candidates = fm.database.retainsBestMatches(candidates, fm.query.Aspect)
+		// select the correct aspects, family by family, so that a
+		// family is not discarded because another one has a closer aspect
+		candidates = fm.database.retainsBestMatchesByFamily(candidates, fm.query.Aspect)
 
 		// candidates is owned by fm.footprintsBuffer: copy its content
 		S := fm.candidates.withFallback
