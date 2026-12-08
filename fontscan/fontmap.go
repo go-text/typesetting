@@ -212,6 +212,11 @@ func refreshSystemFontsIndex(logger Logger, cachePath string) (systemFontsIndex,
 	}
 	logger.Printf("using system font dirs %q", fontDirectories)
 
+	return refreshFontsIndex(logger, cachePath, fontDirectories)
+}
+
+// refreshFontsIndex updates the index of the fonts in dirs, stored in cachePath.
+func refreshFontsIndex(logger Logger, cachePath string, dirs []string) (systemFontsIndex, error) {
 	currentIndex, err := deserializeIndexFile(cachePath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// The cache file is missing on first run. Any other error means the
@@ -219,9 +224,17 @@ func refreshSystemFontsIndex(logger Logger, cachePath string) (systemFontsIndex,
 		logger.Printf("ignoring invalid font index cache %q: %v", cachePath, err)
 	}
 
-	updatedIndex, err := scanFontFootprints(logger, currentIndex, fontDirectories...)
+	updatedIndex, err := scanFontFootprints(logger, currentIndex, dirs...)
 	if err != nil {
 		return nil, fmt.Errorf("scanning system fonts: %s", err)
+	}
+
+	if len(currentIndex) != 0 && updatedIndex.sameFiles(currentIndex) {
+		// The cache is up to date: it was validated before being written.
+		// Validating loads a whole font (the first one, which may be a 20 MB
+		// CJK font) and writing serializes the whole index, which would
+		// cost every process that uses the system fonts time and memory.
+		return updatedIndex, nil
 	}
 
 	// since ResolveFace must always return a valid face, we make sure
