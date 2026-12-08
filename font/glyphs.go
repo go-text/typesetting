@@ -200,6 +200,9 @@ func extentsFromPoints(allPoints []contourPoint) (ext GlyphExtents) {
 		maxX = max(maxX, p.X)
 		maxY = max(maxY, p.Y)
 	}
+	// Varied points are fractional: like HarfBuzz, round the bounds to
+	// whole font units, so that scaling yields the same extents.
+	minX, minY, maxX, maxY = round32(minX), round32(minY), round32(maxX), round32(maxY)
 	ext.XBearing = minX
 	ext.YBearing = maxY
 	ext.Width = maxX - minX

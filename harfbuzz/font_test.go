@@ -32,7 +32,7 @@ func TestExtentsTtVar(t *testing.T) {
 	tu.Assert(t, result)
 	assertEqualInt32(t, extents.XBearing, 0)
 	assertEqualInt32(t, extents.YBearing, 874)
-	assertEqualInt32(t, extents.Width, 550)
+	assertEqualInt32(t, extents.Width, 551)
 	assertEqualInt32(t, extents.Height, -874)
 }
 
@@ -125,7 +125,7 @@ func TestExtentsTtVarComp(t *testing.T) {
 	assertEqualInt32(t, extents.XBearing, 19)
 	assertEqualInt32(t, extents.YBearing, 663)
 	assertEqualInt32(t, extents.Width, 519)
-	assertEqualInt32(t, extents.Height, -894)
+	assertEqualInt32(t, extents.Height, -895)
 
 	extents, result = font.GlyphExtents(3) /* Cacute, acute y-scaled by 0.8, with unscaled component offset (default) */
 	tu.Assert(t, result)
@@ -278,4 +278,47 @@ func TestUnifont(t *testing.T) {
 	buf.AddRunes([]rune{'a'}, 0, 1)
 	font := NewFont(font.NewFace(ft))
 	buf.Shape(font, nil) // just check for crashes
+}
+
+func TestScaledPositionsMatchHarfBuzz(t *testing.T) {
+	// Kerned text at a scale that is not a multiple of the upem: font units
+	// are scaled with a 16.16 multiplier and rounded half up, as by
+	// hb_font_t::em_mult. Expected values are from hb-shape.
+	ft := openFontFileTT(t, "common/DejaVuSans.ttf")
+	font := NewFont(font.NewFace(ft))
+	font.XScale, font.YScale = 13652, 13652
+
+	buf := NewBuffer()
+	buf.AddRunes([]rune("AVAWAY To."), 0, -1)
+	buf.GuessSegmentProperties()
+	buf.Shape(font, nil)
+
+	expected := []Position{8466, 8466, 8592, 12752, 8279, 8339, 4340, 6019, 8113, 4340}
+	tu.Assert(t, len(buf.Pos) == len(expected))
+	for i, pos := range buf.Pos {
+		tu.AssertC(t, pos.XAdvance == expected[i], fmt.Sprintf("glyph %d: %d != %d", i, pos.XAdvance, expected[i]))
+	}
+}
+
+func TestEmMult(t *testing.T) {
+	for _, test := range []struct {
+		v, scale, upem int32
+		want           Position
+	}{
+		{1000, 2048, 2048, 1000},
+		{-1000, 2048, 2048, -1000},
+		{3, 13652, 2048, 20},     // 19.998
+		{-75, 13652, 2048, -500}, // -499.95
+		{1, 1536, 1000, 2},       // 1.536
+		{-1, 512, 1024, 0},       // -0.5: halves round towards +inf
+	} {
+		got := emMult(test.v, test.scale, test.upem)
+		tu.AssertC(t, got == test.want, fmt.Sprintf("emMult(%d, %d, %d) = %d, want %d", test.v, test.scale, test.upem, got, test.want))
+	}
+}
+
+func TestRoundfRoundsHalfUp(t *testing.T) {
+	for in, want := range map[float32]Position{-4.5: -4, 4.5: 5, -4.51: -5, 0.49: 0, -0.5: 0} {
+		tu.AssertC(t, roundf(in) == want, fmt.Sprintf("roundf(%g) = %d, want %d", in, roundf(in), want))
+	}
 }
