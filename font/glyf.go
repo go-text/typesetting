@@ -5,6 +5,7 @@ package font
 import (
 	"encoding/binary"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/go-text/typesetting/font/opentype/tables"
 )
@@ -18,6 +19,11 @@ import (
 type glyfTable struct {
 	data []byte
 	loca []uint32 // one offset per glyph, plus the end of the last glyph
+
+	// cache holds the glyphs already parsed, so that a glyph is parsed at
+	// most once (or a few times under concurrent access). It is shared by
+	// all the Faces of a Font, hence the atomic access.
+	cache []atomic.Pointer[tables.Glyph]
 }
 
 // newGlyfTable checks the loca offsets against the glyf data, like
@@ -29,7 +35,11 @@ func newGlyfTable(data []byte, loca []uint32) (glyfTable, error) {
 			return glyfTable{}, fmt.Errorf("invalid loca offsets for glyph %d: [%d, %d] (glyf length %d)", i, start, end, len(data))
 		}
 	}
-	return glyfTable{data: data, loca: loca}, nil
+	out := glyfTable{data: data, loca: loca}
+	if len(loca) > 1 {
+		out.cache = make([]atomic.Pointer[tables.Glyph], len(loca)-1)
+	}
+	return out, nil
 }
 
 // len returns the number of glyphs, or 0 if there is no valid 'glyf' table.
@@ -43,14 +53,17 @@ func (g glyfTable) len() int {
 // glyph parses the glyph gid, which must be less than g.len().
 // A glyph without outline, or a malformed one, is returned empty.
 func (g glyfTable) glyph(gid tables.GlyphID) tables.Glyph {
-	start, end := g.loca[gid], g.loca[gid+1]
-	if start == end {
-		return tables.Glyph{}
+	if cached := g.cache[gid].Load(); cached != nil {
+		return *cached
 	}
-	out, _, err := tables.ParseGlyph(g.data[start:end])
-	if err != nil {
-		return tables.Glyph{}
+	var out tables.Glyph
+	if start, end := g.loca[gid], g.loca[gid+1]; start != end {
+		parsed, _, err := tables.ParseGlyph(g.data[start:end])
+		if err == nil {
+			out = parsed
+		}
 	}
+	g.cache[gid].Store(&out)
 	return out
 }
 
