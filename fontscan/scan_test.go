@@ -192,3 +192,50 @@ func TestScanIncrementalUpdate(t *testing.T) {
 		t.Fatalf("unexpected font set: %v", fontset)
 	}
 }
+
+func TestRefreshFontsIndexKeepsUpToDateCache(t *testing.T) {
+	dir := t.TempDir()
+	font := filepath.Join(dir, "font1.ttf")
+	copyFile(t, filepath.Join("..", "font", "testdata", "Amiri-Regular.ttf"), font)
+	cachePath := filepath.Join(t.TempDir(), "index.cache")
+	logger := log.New(io.Discard, "", 0)
+
+	index, err := refreshFontsIndex(logger, cachePath, []string{dir})
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 1 && len(index[0].footprints) == 1)
+
+	// mark the cache to detect a rewrite
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	tu.AssertNoErr(t, os.Chtimes(cachePath, old, old))
+
+	index, err = refreshFontsIndex(logger, cachePath, []string{dir})
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 1 && len(index[0].footprints) == 1)
+	info, err := os.Stat(cachePath)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, info.ModTime().Equal(old))
+
+	// a modified font file updates the cache
+	tu.AssertNoErr(t, os.Chtimes(font, time.Now(), time.Now().Add(time.Minute)))
+	_, err = refreshFontsIndex(logger, cachePath, []string{dir})
+	tu.AssertNoErr(t, err)
+	info, err = os.Stat(cachePath)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, !info.ModTime().Equal(old))
+
+	// so does a removed one
+	tu.AssertNoErr(t, os.Chtimes(cachePath, old, old))
+	tu.AssertNoErr(t, os.Remove(font))
+	_, err = refreshFontsIndex(logger, cachePath, []string{dir})
+	tu.Assert(t, err != nil) // no valid font left
+}
+
+func TestRefreshFontsIndexRequiresAValidFont(t *testing.T) {
+	logger := log.New(io.Discard, "", 0)
+	cachePath := filepath.Join(t.TempDir(), "index.cache")
+	_, err := refreshFontsIndex(logger, cachePath, []string{t.TempDir()})
+	tu.Assert(t, err != nil)
+	// an empty cache does not make the check pass
+	_, err = refreshFontsIndex(logger, cachePath, []string{t.TempDir()})
+	tu.Assert(t, err != nil)
+}
