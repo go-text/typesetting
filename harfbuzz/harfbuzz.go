@@ -506,4 +506,6 @@ const maxInt = int(^uint(0) >> 1)
 // bitStorage returns the number of bits needed to store the number.
 func bitStorage(v uint32) int { return 32 - bits.LeadingZeros32(v) }
 
-func roundf(f float32) Position { return Position(math.Round(float64(f))) }
+// roundf rounds like HarfBuzz's own roundf (hb-algs.hh): halves go towards
+// positive infinity, so that results do not depend on the sign.
+func roundf(f float32) Position { return Position(math.Floor(float64(f + 0.5))) }

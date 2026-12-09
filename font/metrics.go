@@ -218,6 +218,17 @@ func (f *Font) getBaseAdvance(gid gID, table tables.Hmtx, isVertical bool) uint1
 	return table.Advance(gid)
 }
 
+// roundedVarAdvance applies a HVAR or VVAR delta to a default advance. Like
+// HarfBuzz, the delta is rounded to a whole number of font units and the
+// result is never negative.
+func roundedVarAdvance(advance, delta float32) float32 {
+	return clamp(advance + round32(delta))
+}
+
+// round32 rounds like HarfBuzz's roundf (hb-algs.hh): halves go towards
+// positive infinity.
+func round32(v float32) float32 { return float32(math.Floor(float64(v + 0.5))) }
+
 func clamp(v float32) float32 {
 	if v < 0 {
 		v = 0
@@ -238,10 +249,11 @@ func (f *Face) getGlyphAdvanceVar(gid gID, isVertical bool) float32 {
 	}
 	_, phantoms := f.getGlyfPoints(gid, false)
 	var adv float32
+	// Like HarfBuzz, return a whole number of font units.
 	if isVertical {
-		adv = clamp(phantoms[phantomTop].Y - phantoms[phantomBottom].Y)
+		adv = clamp(round32(phantoms[phantomTop].Y - phantoms[phantomBottom].Y))
 	} else {
-		adv = clamp(phantoms[phantomRight].X - phantoms[phantomLeft].X)
+		adv = clamp(round32(phantoms[phantomRight].X - phantoms[phantomLeft].X))
 	}
 	cache.set(gid, adv)
 	return adv
@@ -253,7 +265,7 @@ func (f *Face) HorizontalAdvance(gid GID) float32 {
 		return float32(advance)
 	}
 	if f.hvar != nil {
-		return float32(advance) + f.hvar.AdvanceDelta(gID(gid), f.coords)
+		return roundedVarAdvance(float32(advance), f.hvar.AdvanceDelta(gID(gid), f.coords))
 	}
 	return f.getGlyphAdvanceVar(gID(gid), false)
 }
@@ -275,7 +287,7 @@ func (f *Face) VerticalAdvance(gid GID) float32 {
 		return -float32(advance)
 	}
 	if f.vvar != nil {
-		return -float32(advance) - f.vvar.AdvanceDelta(gID(gid), f.coords)
+		return -roundedVarAdvance(float32(advance), f.vvar.AdvanceDelta(gID(gid), f.coords))
 	}
 	return -f.getGlyphAdvanceVar(gID(gid), true)
 }
@@ -356,13 +368,13 @@ func (f *Font) getExtentsFromBitmap(glyph gID, xPpem, yPpem uint16) (GlyphExtent
 		Height:   -float32(image.metrics.Height),
 	}
 
-	/* convert to font units. */
+	/* convert to font units, rounded like HarfBuzz. */
 	xScale := float32(f.upem) / float32(strike.ppemX)
 	yScale := float32(f.upem) / float32(strike.ppemY)
-	extents.XBearing *= xScale
-	extents.YBearing *= yScale
-	extents.Width *= xScale
-	extents.Height *= yScale
+	extents.XBearing = round32(extents.XBearing * xScale)
+	extents.YBearing = round32(extents.YBearing * yScale)
+	extents.Width = round32(extents.Width * xScale)
+	extents.Height = round32(extents.Height * yScale)
 	return extents, true
 }
 
@@ -377,12 +389,12 @@ func (f *Font) getExtentsFromSbix(glyph gID, xPpem, yPpem uint16) (GlyphExtents,
 	}
 	extents, ok := bitmapGlyphExtents(data)
 
-	/* convert to font units. */
+	/* convert to font units, rounded like HarfBuzz. */
 	scale := float32(f.upem) / float32(strike.Ppem)
-	extents.XBearing *= scale
-	extents.YBearing *= scale
-	extents.Width *= scale
-	extents.Height *= scale
+	extents.XBearing = round32(extents.XBearing * scale)
+	extents.YBearing = round32(extents.YBearing * scale)
+	extents.Width = round32(extents.Width * scale)
+	extents.Height = round32(extents.Height * scale)
 	return extents, ok
 }
 
