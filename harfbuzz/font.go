@@ -176,19 +176,33 @@ func emFscale(v int16, scale, faceUpem int32) float32 {
 }
 
 // scaleGlyphExtents converts extents in font units to user space like
-// hb_font_t::scale_glyph_extents: both corners are scaled in float, then the
-// origin is floored and the far corner is ceiled, so that the box covers the
-// whole glyph.
+// hb_font_t::scale_glyph_extents: both corners are scaled in float, then
+// rounded outward, so that the box covers the whole glyph. The rounding
+// directions are swapped when a scale reverses an axis.
 func scaleGlyphExtents(ext font.GlyphExtents, xScale, yScale, faceUpem int32) (out GlyphExtents) {
 	xMult, yMult := emMultf(xScale, faceUpem), emMultf(yScale, faceUpem)
 	x1 := ext.XBearing * xMult
 	y1 := ext.YBearing * yMult
 	x2 := (ext.XBearing + ext.Width) * xMult
 	y2 := (ext.YBearing + ext.Height) * yMult
-	out.XBearing = Position(math.Floor(float64(x1)))
-	out.YBearing = Position(math.Floor(float64(y1)))
-	out.Width = Position(math.Ceil(float64(x2))) - out.XBearing
-	out.Height = Position(math.Ceil(float64(y2))) - out.YBearing
+
+	floor := func(v float32) float64 { return math.Floor(float64(v)) }
+	ceil := func(v float32) float64 { return math.Ceil(float64(v)) }
+	var left, right, top, bottom float64
+	if x1 <= x2 {
+		left, right = floor(x1), ceil(x2)
+	} else {
+		left, right = ceil(x1), floor(x2)
+	}
+	if y1 >= y2 { // y grows upward: the bearing is the top edge
+		top, bottom = ceil(y1), floor(y2)
+	} else {
+		top, bottom = floor(y1), ceil(y2)
+	}
+	out.XBearing = Position(left)
+	out.YBearing = Position(top)
+	out.Width = Position(right - left)
+	out.Height = Position(bottom - top)
 	return out
 }
 

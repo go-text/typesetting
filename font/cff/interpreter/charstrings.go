@@ -33,18 +33,20 @@ func (b *PathBounds) Enlarge(pt Point) {
 }
 
 // ToExtents converts a path bounds to the corresponding glyph extents.
-// Like HarfBuzz, values are rounded with halves going towards positive infinity.
+// The values are not rounded: like HarfBuzz, they are only rounded once
+// scaled. An axis with no extent collapses to the origin.
 func (b *PathBounds) ToExtents() ot.GlyphExtents {
-	xBearing, yBearing := roundHalfUp(b.Min.X), roundHalfUp(b.Max.Y)
-	return ot.GlyphExtents{
-		XBearing: float32(xBearing),
-		YBearing: float32(yBearing),
-		Width:    float32(roundHalfUp(b.Max.X) - xBearing),
-		Height:   float32(roundHalfUp(b.Min.Y) - yBearing),
+	var out ot.GlyphExtents
+	if b.Min.X < b.Max.X {
+		out.XBearing = float32(b.Min.X)
+		out.Width = float32(b.Max.X - b.Min.X)
 	}
+	if b.Min.Y < b.Max.Y {
+		out.YBearing = float32(b.Max.Y)
+		out.Height = float32(b.Min.Y - b.Max.Y)
+	}
+	return out
 }
-
-func roundHalfUp(v float64) float64 { return math.Floor(v + 0.5) }
 
 // Point is a 2D Point in font units.
 type Point struct{ X, Y float64 }

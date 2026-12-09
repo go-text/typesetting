@@ -31,9 +31,27 @@ func TestExtentsTtVar(t *testing.T) {
 	extents, result = font.GlyphExtents(2)
 	tu.Assert(t, result)
 	assertEqualInt32(t, extents.XBearing, 0)
-	assertEqualInt32(t, extents.YBearing, 874)
+	assertEqualInt32(t, extents.YBearing, 875)
 	assertEqualInt32(t, extents.Width, 551)
-	assertEqualInt32(t, extents.Height, -874)
+	assertEqualInt32(t, extents.Height, -875)
+
+	// fractional bounds are scaled before being rounded
+	font.XScale, font.YScale = 10000, 10000
+	extents, result = font.GlyphExtents(2)
+	tu.Assert(t, result)
+	assertEqualInt32(t, extents.XBearing, 3)
+	assertEqualInt32(t, extents.YBearing, 8741)
+	assertEqualInt32(t, extents.Width, 5504)
+	assertEqualInt32(t, extents.Height, -8741)
+
+	// rounding is still outward when the scale reverses the axes
+	font.XScale, font.YScale = -10000, -10000
+	extents, result = font.GlyphExtents(2)
+	tu.Assert(t, result)
+	assertEqualInt32(t, extents.XBearing, -3)
+	assertEqualInt32(t, extents.YBearing, -8741)
+	assertEqualInt32(t, extents.Width, -5504)
+	assertEqualInt32(t, extents.Height, 8741)
 }
 
 func TestAdvanceTtVarNohvar(t *testing.T) {
@@ -107,9 +125,9 @@ func TestAdvanceTtVarAnchor(t *testing.T) {
 	tu.Assert(t, result)
 
 	assertEqualInt32(t, extents.XBearing, 50)
-	assertEqualInt32(t, extents.YBearing, 667)
-	assertEqualInt32(t, extents.Width, 592)
-	assertEqualInt32(t, extents.Height, -679)
+	assertEqualInt32(t, extents.YBearing, 668)
+	assertEqualInt32(t, extents.Width, 593)
+	assertEqualInt32(t, extents.Height, -680)
 }
 
 func TestExtentsTtVarComp(t *testing.T) {

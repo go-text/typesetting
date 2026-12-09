@@ -335,7 +335,7 @@ func TestCFF2Var(t *testing.T) {
 			Coord: 301,
 			Extents: []extent{
 				{1, [4]int{0, 0, 0, 0}},
-				{66, [4]int{63, 547, 399, -560}}, // 2674 normalized, as HarfBuzz 14.5
+				{66, [4]int{62, 548, 400, -562}}, // as HarfBuzz 15.2
 				{70, [4]int{56, 547, 440, -560}},
 				{77, [4]int{100, 795, 111, -808}},
 				{78, [4]int{100, 547, 713, -547}},
@@ -715,10 +715,16 @@ func TestCFF2Var(t *testing.T) {
 			_, bounds, err := font.cff2.LoadGlyph(glyph.GID, coords)
 			tu.AssertNoErr(t, err)
 
-			got := bounds.ToExtents()
-			// harfbuzz round values
-			got.Width = float32(math.Round(float64(got.Width)))
-			got.Height = float32(math.Round(float64(got.Height)))
+			// HarfBuzz rounds the bounds outward when scaling them (here to upem)
+			ext := bounds.ToExtents()
+			left, top := math.Floor(float64(ext.XBearing)), math.Ceil(float64(ext.YBearing))
+			right, bottom := math.Ceil(float64(ext.XBearing+ext.Width)), math.Floor(float64(ext.YBearing+ext.Height))
+			got := GlyphExtents{
+				XBearing: float32(left),
+				YBearing: float32(top),
+				Width:    float32(right - left),
+				Height:   float32(bottom - top),
+			}
 
 			exp := GlyphExtents{
 				XBearing: float32(glyph.Extents[0]),
