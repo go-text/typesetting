@@ -185,7 +185,7 @@ func TestInvalidGVAR(t *testing.T) {
 	raw, _ = ld.RawTable(ot.MustNewTag("glyf"))
 	locaRaw, _ := ld.RawTable(ot.MustNewTag("loca"))
 	loca, _ := tables.ParseLoca(locaRaw, int(maxp.NumGlyphs), head.IndexToLocFormat == 1)
-	glyf, _ := tables.ParseGlyf(raw, loca)
+	glyf, _ := newGlyfTable(raw, loca)
 
 	raw, err = ld.RawTable(ot.MustNewTag("gvar"))
 	tu.AssertNoErr(t, err)
@@ -794,9 +794,9 @@ func TestPointNumbersBounds(t *testing.T) {
 
 func TestGvarAxisCountMismatch(t *testing.T) {
 	table := tables.Gvar{SharedTuples: tables.SharedTuples{SharedTuples: []tables.Tuple{{Values: []tables.Coord{0, 0}}}}}
-	_, err := newGvar(table, nil, 1)
+	_, err := newGvar(table, glyfTable{}, 1)
 	tu.Assert(t, err != nil)
-	_, err = newGvar(table, nil, 2)
+	_, err = newGvar(table, glyfTable{}, 2)
 	tu.AssertNoErr(t, err)
 }
 
@@ -811,7 +811,7 @@ func TestGvarInvalidSerializedData(t *testing.T) {
 			{TupleVariationHeaders: []tables.TupleVariationHeader{{VariationDataSize: 1}}},
 		},
 	}
-	gv, err := newGvar(table, make(tables.Glyf, 2), 2)
+	gv, err := newGvar(table, glyfTable{loca: []uint32{0, 0, 0}}, 2)
 	tu.Assert(t, err != nil)
 	// NewFont ignores optional-table errors, so an error in a later glyph
 	// must leave no partially initialized variations behind.

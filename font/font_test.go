@@ -242,7 +242,7 @@ func TestNewFontIgnoresInvalidOptionalGlyf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if font.glyf != nil {
+	if font.glyf.len() != 0 {
 		t.Fatal("invalid optional glyf table was retained")
 	}
 }

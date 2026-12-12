@@ -212,7 +212,7 @@ func TestGlyfSegments1(t *testing.T) {
 		transform_(22381, 8192, 5996, 14188, 237, 258, lineTo(205, 0)),
 	}}
 
-	tu.Assert(t, len(f.glyf) == len(expecteds))
+	tu.Assert(t, f.glyf.len() == len(expecteds))
 
 	face := NewFace(f)
 	for i, expected := range expecteds {
@@ -689,12 +689,11 @@ func TestColorGlyphs(t *testing.T) {
 // appended for a well-formed glyph. The glyph data accessors must treat this
 // as an empty glyph rather than panicking with a negative slice bound.
 func TestGlyphDataMalformedComposite(t *testing.T) {
-	f := &Font{
-		glyf: tables.Glyf{
-			// glyph 0: composite referencing the out-of-range component 5
-			{Data: tables.CompositeGlyph{Glyphs: []tables.CompositeGlyphPart{{GlyphIndex: 5}}}},
-		},
-	}
+	// glyph 0: composite referencing the out-of-range component 5
+	composite := []byte{0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0}
+	glyf, err := newGlyfTable(composite, []uint32{0, uint32(len(composite))})
+	tu.AssertNoErr(t, err)
+	f := &Font{glyf: glyf}
 	face := NewFace(f)
 
 	// must not panic, and yields an empty outline
