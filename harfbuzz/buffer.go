@@ -517,6 +517,13 @@ done:
 func (b *Buffer) deleteGlyphsInplace(filter func(*GlyphInfo) bool) {
 	// Merge clusters and delete filtered glyphs.
 	// NOTE! We can't use out-buffer as we have positioning data.
+
+	// Before positioning (as for the glyphs deleted by an AAT morx table),
+	// the positions can be fewer than the glyphs, as after glyphs were
+	// inserted, unlike in C, where they share their allocation.
+	if n := len(b.Info) - len(b.Pos); n > 0 {
+		b.Pos = append(b.Pos, make([]GlyphPosition, n)...)
+	}
 	var (
 		j    int
 		info = b.Info
