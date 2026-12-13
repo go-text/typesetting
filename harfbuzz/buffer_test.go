@@ -299,3 +299,24 @@ func bufferDiff(buffer, reference *Buffer, dottedcircleGlyph GID, positionFuzz i
 
 	return result
 }
+
+// TestDeleteGlyphsInplaceFewerPositions tests deleting glyphs in place
+// when there are fewer positions than glyphs, as before positioning, after
+// glyphs were inserted (as by an AAT morx table that also deletes some):
+// it was an index out of range panic.
+func TestDeleteGlyphsInplaceFewerPositions(t *testing.T) {
+	b := NewBuffer()
+	for i := 0; i < 5; i++ {
+		b.Info = append(b.Info, GlyphInfo{Glyph: GID(i + 1), Cluster: i})
+	}
+	b.Pos = make([]GlyphPosition, 3)
+	b.deleteGlyphsInplace(func(info *GlyphInfo) bool { return info.Glyph == 2 })
+	if len(b.Info) != 4 || len(b.Pos) != 4 {
+		t.Fatalf("got %d glyphs and %d positions, want 4 and 4", len(b.Info), len(b.Pos))
+	}
+	for i, want := range []GID{1, 3, 4, 5} {
+		if b.Info[i].Glyph != want {
+			t.Errorf("glyph %d: got %d, want %d", i, b.Info[i].Glyph, want)
+		}
+	}
+}
