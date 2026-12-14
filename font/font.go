@@ -114,6 +114,9 @@ const (
 
 	CapHeight
 	XHeight
+
+	// Center of the horizontal typographic extents above the alphabetic baseline.
+	HorizontalTypographicCenter
 )
 
 // FontID represents an identifier of a font (possibly in a collection),

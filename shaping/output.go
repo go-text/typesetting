@@ -183,6 +183,9 @@ type Output struct {
 	// Level is the BIDI embedding level, used to properly compute [VisualIndex].
 	// It is generally copied from [Input.Level]
 	Level bidi.Level
+
+	// Cross-axis shift already applied to this sideways run by AdjustBaselines.
+	baselineShift fixed.Int26_6
 }
 
 // ToFontUnit converts a metrics (typically found in [Glyph] fields)
@@ -351,13 +354,10 @@ func (l Line) AdjustBaselines() {
 		return
 	}
 
-	// Centralize sideways runs, to better align
-	// with upright ones, which are usually visually centered.
-	// We want to shift all the runs by the same amount, to
-	// avoid breaking alignment of similar runs (consider "A あ is a pretty char.")
+	// Without font metrics, retain the common ink center for hand-built runs.
 	var sidewaysBounds Bounds
 	for _, run := range l {
-		if !run.Direction.IsSideways() {
+		if !run.Direction.IsSideways() || run.Face != nil {
 			continue
 		}
 		if a := run.GlyphBounds.Ascent; a > sidewaysBounds.Ascent {
@@ -367,12 +367,20 @@ func (l Line) AdjustBaselines() {
 			sidewaysBounds.Descent = d
 		}
 	}
-	// Place the middle of sideways run at the baseline (the zero)
 	middle := sidewaysBounds.Descent + sidewaysBounds.LineThickness()/2
 	for i := range l {
-		if !l[i].Direction.IsSideways() {
+		run := &l[i]
+		if !run.Direction.IsSideways() {
 			continue
 		}
-		l[i].moveCrossAxis(-middle)
+		if run.Face == nil {
+			run.moveCrossAxis(-middle)
+			continue
+		}
+		// Center the font, so that the alphabetic baseline is the same for
+		// words with ascenders, descenders, or neither on successive lines.
+		shift := -run.FromFontUnit(run.Face.LineMetric(font.HorizontalTypographicCenter))
+		run.moveCrossAxis(shift - run.baselineShift)
+		run.baselineShift = shift
 	}
 }
