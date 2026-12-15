@@ -646,8 +646,6 @@ func TestSidewaysBaselineAcrossLines(t *testing.T) {
 			}
 			tu.Assert(t, after-before == want && want != 0)
 			tu.Assert(t, line[0].Glyphs[0] == upright && line[1].Advance == advance)
-			line.AdjustBaselines()
-			tu.Assert(t, line[1].Glyphs[0].XOffset == after)
 		}
 	}
 }

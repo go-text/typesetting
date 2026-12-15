@@ -183,9 +183,6 @@ type Output struct {
 	// Level is the BIDI embedding level, used to properly compute [VisualIndex].
 	// It is generally copied from [Input.Level]
 	Level bidi.Level
-
-	// Cross-axis shift already applied to this sideways run by AdjustBaselines.
-	baselineShift fixed.Int26_6
 }
 
 // ToFontUnit converts a metrics (typically found in [Glyph] fields)
@@ -333,7 +330,7 @@ func (out *Output) moveCrossAxis(d fixed.Int26_6) {
 	out.GlyphBounds.Descent += d
 }
 
-// AdjustBaselines aligns runs with different baselines.
+// AdjustBaselines aligns runs with different baselines. Call it once per line.
 //
 // For vertical text, it centralizes 'sideways' runs, so
 // that text with mixed 'upright' and
@@ -380,7 +377,6 @@ func (l Line) AdjustBaselines() {
 		// Center the font, so that the alphabetic baseline is the same for
 		// words with ascenders, descenders, or neither on successive lines.
 		shift := -run.FromFontUnit(run.Face.LineMetric(font.HorizontalTypographicCenter))
-		run.moveCrossAxis(shift - run.baselineShift)
-		run.baselineShift = shift
+		run.moveCrossAxis(shift)
 	}
 }
