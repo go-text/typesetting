@@ -330,7 +330,8 @@ func (out *Output) moveCrossAxis(d fixed.Int26_6) {
 	out.GlyphBounds.Descent += d
 }
 
-// AdjustBaselines aligns runs with different baselines. Call it once per line.
+// AdjustBaselines aligns runs with different baselines.
+// The adjustment is non-idempotent, so call it only once per line.
 //
 // For vertical text, it centralizes 'sideways' runs, so
 // that text with mixed 'upright' and
