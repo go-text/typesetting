@@ -1,6 +1,8 @@
 package harfbuzz
 
 import (
+	"math"
+
 	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype/tables"
 )
@@ -147,19 +149,61 @@ func (f *Font) xStrength() Position { return roundf(float32(f.XScale) * f.xEmbol
 
 // ---- Convert from font-space to user-space ----
 
-func (f *Font) emScaleX(v int16) Position    { return Position(v) * f.XScale / f.faceUpem }
-func (f *Font) emScaleY(v int16) Position    { return Position(v) * f.YScale / f.faceUpem }
+func (f *Font) emScaleX(v int16) Position    { return emMult(int32(v), f.XScale, f.faceUpem) }
+func (f *Font) emScaleY(v int16) Position    { return emMult(int32(v), f.YScale, f.faceUpem) }
 func (f *Font) emScalefX(v float32) Position { return emScalef(v, f.XScale, f.faceUpem) }
 func (f *Font) emScalefY(v float32) Position { return emScalef(v, f.YScale, f.faceUpem) }
 func (f *Font) emFscaleX(v int16) float32    { return emFscale(v, f.XScale, f.faceUpem) }
 func (f *Font) emFscaleY(v int16) float32    { return emFscale(v, f.YScale, f.faceUpem) }
 
+// emMult scales integer font units like hb_font_t::em_mult: the multiplier
+// is scale/upem in 16.16 fixed point, computed in float as in
+// hb_font_t::changed, and the product is rounded half up.
+func emMult(v, scale, faceUpem int32) Position {
+	mult := int64(float32(int64(scale)<<16) / float32(faceUpem))
+	return Position((int64(v)*mult + 0x8000) >> 16)
+}
+
+// emMultf returns the float multiplier of hb_font_t::changed (x_multf, y_multf).
+func emMultf(scale, faceUpem int32) float32 { return float32(scale) / float32(faceUpem) }
+
 func emScalef(v float32, scale, faceUpem int32) Position {
-	return roundf(v * float32(scale) / float32(faceUpem))
+	return roundf(v * emMultf(scale, faceUpem))
 }
 
 func emFscale(v int16, scale, faceUpem int32) float32 {
-	return float32(v) * float32(scale) / float32(faceUpem)
+	return float32(v) * emMultf(scale, faceUpem)
+}
+
+// scaleGlyphExtents converts extents in font units to user space like
+// hb_font_t::scale_glyph_extents: both corners are scaled in float, then
+// rounded outward, so that the box covers the whole glyph. The rounding
+// directions are swapped when a scale reverses an axis.
+func scaleGlyphExtents(ext font.GlyphExtents, xScale, yScale, faceUpem int32) (out GlyphExtents) {
+	xMult, yMult := emMultf(xScale, faceUpem), emMultf(yScale, faceUpem)
+	x1 := ext.XBearing * xMult
+	y1 := ext.YBearing * yMult
+	x2 := (ext.XBearing + ext.Width) * xMult
+	y2 := (ext.YBearing + ext.Height) * yMult
+
+	floor := func(v float32) float64 { return math.Floor(float64(v)) }
+	ceil := func(v float32) float64 { return math.Ceil(float64(v)) }
+	var left, right, top, bottom float64
+	if x1 <= x2 {
+		left, right = floor(x1), ceil(x2)
+	} else {
+		left, right = ceil(x1), floor(x2)
+	}
+	if y1 >= y2 { // y grows upward: the bearing is the top edge
+		top, bottom = ceil(y1), floor(y2)
+	} else {
+		top, bottom = floor(y1), ceil(y2)
+	}
+	out.XBearing = Position(left)
+	out.YBearing = Position(top)
+	out.Width = Position(right - left)
+	out.Height = Position(bottom - top)
+	return out
 }
 
 // GlyphExtents is the same as fonts.GlyphExtents but with int type
@@ -180,11 +224,7 @@ func (f *Font) GlyphExtents(glyph GID) (out GlyphExtents, ok bool) {
 
 	syntheticGlyphExtents(&ext, f.slant, f.xEmbolden)
 
-	out.XBearing = f.emScalefX(ext.XBearing)
-	out.Width = f.emScalefX(ext.Width)
-	out.YBearing = f.emScalefY(ext.YBearing)
-	out.Height = f.emScalefY(ext.Height)
-	return out, true
+	return scaleGlyphExtents(ext, f.XScale, f.YScale, f.faceUpem), true
 }
 
 // GlyphAdvanceForDirection fetches the advance for a glyph ID from the specified font,
@@ -202,8 +242,10 @@ func (f *Font) GlyphAdvanceForDirection(glyph GID, dir Direction) (x, y Position
 // GlyphHAdvance fetches the advance for a glyph ID in the font,
 // for horizontal text segments.
 func (f *Font) GlyphHAdvance(glyph GID) Position {
+	// Advances are whole font units (see [font.Face.HorizontalAdvance]),
+	// scaled with the fixed-point multiplier as in hb_ot_get_glyph_h_advances.
 	adv := f.face.HorizontalAdvance(glyph)
-	out := f.emScalefX(adv)
+	out := emMult(int32(adv), f.XScale, f.faceUpem)
 	if f.xEmbolden != 0 && out != 0 {
 		out += f.xStrength()
 	}
@@ -215,7 +257,7 @@ func (f *Font) GlyphHAdvance(glyph GID) Position {
 func (f *Font) getGlyphVAdvance(glyph GID) Position {
 	if f.face.HasVerticalMetrics() {
 		adv := f.face.VerticalAdvance(glyph)
-		return f.emScalefY(adv)
+		return emMult(int32(adv), f.YScale, f.faceUpem)
 	} else {
 		fontExtents := f.fontHExtentsWithFallback()
 		advance := Position(-(fontExtents.Ascender - fontExtents.Descender))
