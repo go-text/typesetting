@@ -178,6 +178,17 @@ func (f *Face) LineMetric(metric LineMetric) float32 {
 			return f.runeHeight('x')
 		}
 		return float32(f.os2.sxHeigh) + f.mvar.getVar(tagXHeight, f.coords)
+	case HorizontalTypographicCenter:
+		if f.os2.sTypoAscender > f.os2.sTypoDescender {
+			ascent := f.os2.sTypoAscender + f.mvar.getVar(metricsTagHorizontalAscender, f.coords)
+			descent := f.os2.sTypoDescender + f.mvar.getVar(metricsTagHorizontalDescender, f.coords)
+			return (ascent + descent) / 2
+		}
+		if extents, ok := f.FontHExtents(); ok {
+			return (extents.Ascender + extents.Descender) / 2
+		}
+		// As in HarfBuzz, use an 80% ascent and a 20% descent in the absence of metrics.
+		return 0.3 * float32(f.Upem())
 	default:
 		return 0
 	}

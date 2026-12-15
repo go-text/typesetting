@@ -331,6 +331,7 @@ func (out *Output) moveCrossAxis(d fixed.Int26_6) {
 }
 
 // AdjustBaselines aligns runs with different baselines.
+// The adjustment is non-idempotent, so call it only once per line.
 //
 // For vertical text, it centralizes 'sideways' runs, so
 // that text with mixed 'upright' and
@@ -351,13 +352,10 @@ func (l Line) AdjustBaselines() {
 		return
 	}
 
-	// Centralize sideways runs, to better align
-	// with upright ones, which are usually visually centered.
-	// We want to shift all the runs by the same amount, to
-	// avoid breaking alignment of similar runs (consider "A あ is a pretty char.")
+	// Without font metrics, retain the common ink center for hand-built runs.
 	var sidewaysBounds Bounds
 	for _, run := range l {
-		if !run.Direction.IsSideways() {
+		if !run.Direction.IsSideways() || run.Face != nil {
 			continue
 		}
 		if a := run.GlyphBounds.Ascent; a > sidewaysBounds.Ascent {
@@ -367,12 +365,19 @@ func (l Line) AdjustBaselines() {
 			sidewaysBounds.Descent = d
 		}
 	}
-	// Place the middle of sideways run at the baseline (the zero)
 	middle := sidewaysBounds.Descent + sidewaysBounds.LineThickness()/2
 	for i := range l {
-		if !l[i].Direction.IsSideways() {
+		run := &l[i]
+		if !run.Direction.IsSideways() {
 			continue
 		}
-		l[i].moveCrossAxis(-middle)
+		if run.Face == nil {
+			run.moveCrossAxis(-middle)
+			continue
+		}
+		// Center the font, so that the alphabetic baseline is the same for
+		// words with ascenders, descenders, or neither on successive lines.
+		shift := -run.FromFontUnit(run.Face.LineMetric(font.HorizontalTypographicCenter))
+		run.moveCrossAxis(shift)
 	}
 }

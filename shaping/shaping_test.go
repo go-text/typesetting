@@ -618,6 +618,38 @@ func TestShapeVerticalScripts(t *testing.T) {
 	}
 }
 
+func TestSidewaysBaselineAcrossLines(t *testing.T) {
+	data, err := td.Files.ReadFile("common/mplus-1p-regular.ttf")
+	tu.AssertNoErr(t, err)
+	face, err := font.ParseTTF(bytes.NewReader(data))
+	tu.AssertNoErr(t, err)
+	var segmenter Segmenter
+	var shaper HarfbuzzShaper
+	for _, size := range []int{16, 32} {
+		var want fixed.Int26_6
+		for i, word := range []string{"go-text", "is", "awesome"} {
+			text := []rune("あ" + word + "あ")
+			parts := segmenter.Split(Input{Text: text, RunEnd: len(text), Direction: di.DirectionTTB,
+				Size: fixed.I(size), Language: language.NewLanguage("ja")}, fixedFontmap{face})
+			var line Line
+			for _, p := range parts {
+				line = append(line, shaper.Shape(p))
+			}
+			tu.Assert(t, len(line) == 3 && line[1].Direction.IsSideways())
+			before := line[1].Glyphs[0].XOffset
+			upright := line[0].Glyphs[0]
+			advance := line[1].Advance
+			line.AdjustBaselines()
+			after := line[1].Glyphs[0].XOffset
+			if i == 0 {
+				want = after - before
+			}
+			tu.Assert(t, after-before == want && want != 0)
+			tu.Assert(t, line[0].Glyphs[0] == upright && line[1].Advance == advance)
+		}
+	}
+}
+
 func ExampleShaper_Shape() {
 	textInput := []rune("abcdefghijklmnop")
 	withKerningFont := "harfbuzz_reference/in-house/fonts/e39391c77a6321c2ac7a2d644de0396470cd4bfe.ttf"
