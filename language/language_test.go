@@ -30,6 +30,26 @@ func TestSimpleInheritance(t *testing.T) {
 	if sh := l.SimpleInheritance(); !reflect.DeepEqual(sh, []Language{l}) {
 		t.Fatalf("unexpected inheritance %v", sh)
 	}
+
+	l = NewLanguage("zh-Hant-HK-x-test")
+	if sh := l.SimpleInheritance(); !reflect.DeepEqual(sh, []Language{l, "zh-hant-hk-x", "zh-hant-hk", "zh-hant", "zh"}) {
+		t.Fatalf("unexpected inheritance %v", sh)
+	}
+
+	if sh := Language("").SimpleInheritance(); !reflect.DeepEqual(sh, []Language{""}) {
+		t.Fatalf("unexpected inheritance %v", sh)
+	}
+}
+
+func BenchmarkSimpleInheritance(b *testing.B) {
+	for _, l := range []Language{"fr", "zh-hant-hk", "de-latn-de-u-co-phonebk"} {
+		b.Run(string(l), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = l.SimpleInheritance()
+			}
+		})
+	}
 }
 
 func TestLanguage_IsDerivedFrom(t *testing.T) {

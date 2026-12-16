@@ -53,11 +53,12 @@ func (l Language) Primary() Language {
 // The resulting slice starts with the given whole
 // See http://www.unicode.org/reports/tr35/#Locale_Inheritance for more information.
 func (l Language) SimpleInheritance() []Language {
-	tags := strings.Split(string(l), "-")
-	out := make([]Language, 0, len(tags))
-	for len(tags) != 0 {
-		out = append(out, Language(strings.Join(tags, "-")))
-		tags = tags[:len(tags)-1]
+	out := make([]Language, 1, strings.Count(string(l), "-")+1)
+	out[0] = l
+	for i := len(l) - 1; i >= 0; i-- {
+		if l[i] == '-' {
+			out = append(out, l[:i])
+		}
 	}
 	return out
 }
