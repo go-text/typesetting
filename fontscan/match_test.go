@@ -248,3 +248,43 @@ func TestFontSet_retainsBestMatches(t *testing.T) {
 		})
 	}
 }
+
+func TestFontSet_retainsBestMatchesByFamily(t *testing.T) {
+	light := font.Aspect{Style: font.StyleNormal, Weight: 300, Stretch: font.StretchNormal}
+	semiBold := font.Aspect{Style: font.StyleNormal, Weight: 600, Stretch: font.StretchNormal}
+	regular := font.Aspect{Style: font.StyleNormal, Weight: font.WeightNormal, Stretch: font.StretchNormal}
+	bold := font.Aspect{Style: font.StyleNormal, Weight: font.WeightBold, Stretch: font.StretchNormal}
+
+	fs := fontSet{
+		{Family: "a", Aspect: light},
+		{Family: "a", Aspect: semiBold},
+		{Family: "b", Aspect: bold},
+		{Family: "b", Aspect: regular},
+		{Family: "c", Aspect: bold},
+	}
+	got := fs.retainsBestMatchesByFamily(allIndices(fs), regular)
+	// each family keeps its closest face, and the family order is kept
+	if want := []int{0, 3, 4}; !reflect.DeepEqual(got, want) {
+		t.Errorf("fontSet.retainsBestMatchesByFamily() = %v, want %v", got, want)
+	}
+}
+
+func TestFontMap_fallbackKeepsFamilyOrderOverAspect(t *testing.T) {
+	light := font.Aspect{Style: font.StyleNormal, Weight: 300, Stretch: font.StretchNormal}
+	regular := font.Aspect{Style: font.StyleNormal, Weight: font.WeightNormal, Stretch: font.StretchNormal}
+
+	fm := NewFontMap(nil)
+	// "Hiragino Mincho ProN" comes before "Songti SC" in the serif
+	// substitutions, but only has a light face.
+	fm.database = fontSet{
+		{Family: font.NormalizeFamily("Times New Roman"), Aspect: regular},
+		{Family: font.NormalizeFamily("Songti SC"), Aspect: regular},
+		{Family: font.NormalizeFamily("Hiragino Mincho ProN"), Aspect: light},
+	}
+	fm.SetQuery(Query{Families: []string{"Times New Roman"}, Aspect: regular})
+	fm.buildCandidates()
+
+	if want := []int{0, 2, 1}; !reflect.DeepEqual(fm.candidates.withFallback, want) {
+		t.Errorf("withFallback = %v, want %v", fm.candidates.withFallback, want)
+	}
+}
