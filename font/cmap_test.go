@@ -173,6 +173,34 @@ func TestCmap14(t *testing.T) {
 	tu.Assert(t, flag == VariantNotFound)
 }
 
+func TestCmap14MissingGlyph(t *testing.T) {
+	uv := newUnicodeVariations(tables.CmapSubtable14{VarSelectors: []tables.VariationSelector{{
+		VarSelector:   [3]byte{0x00, 0xFE, 0x0F},
+		DefaultUVS:    tables.DefaultUVSTable{Ranges: []tables.UnicodeRange{{StartUnicodeValue: [3]byte{0, 0, 'C'}}}},
+		NonDefaultUVS: tables.UVSMappingTable{Ranges: []tables.UvsMappingRecord{{UnicodeValue: [3]byte{0, 0, 'A'}, GlyphID: 0}, {UnicodeValue: [3]byte{0, 0, 'B'}, GlyphID: 1}}},
+	}}})
+	for _, tt := range []struct {
+		r    rune
+		gid  GID
+		flag uint8
+	}{
+		{'A', 0, VariantNotFound},
+		{'B', 1, VariantFound},
+		{'C', 0, VariantUseDefault},
+		{'D', 0, VariantNotFound},
+	} {
+		gid, flag := uv.GetGlyphVariant(tt.r, 0xFE0F)
+		if gid != tt.gid || flag != tt.flag {
+			t.Errorf("%c: got (%d, %d), want (%d, %d)", tt.r, gid, flag, tt.gid, tt.flag)
+		}
+	}
+
+	f := &Font{Cmap: cmap6or10{firstCode: 'A', entries: []tables.GlyphID{1}}, cmapVar: uv}
+	if gid, ok := f.VariationGlyph('A', 0xFE0F); ok {
+		t.Errorf("VariationGlyph('A', VS16) = (%d, true), want the missing glyph not found", gid)
+	}
+}
+
 func TestRuneRanges(t *testing.T) {
 	for _, filename := range append(tu.Filenames(t, "common"), tu.Filenames(t, "cmap")...) {
 		fp := readFontFile(t, filename)
