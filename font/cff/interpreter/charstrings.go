@@ -111,6 +111,19 @@ func (out *CharstringReader) Hintmask(state *Machine) {
 	state.SkipBytes(out.hintmaskSize)
 }
 
+// ReadHintmask consumes the mask at the current instruction and returns
+// a copy of its bytes. Type 2 charstrings allow up to 96 stem hints.
+func (out *CharstringReader) ReadHintmask(state *Machine) ([]byte, error) {
+	out.determineHintmaskSize(state)
+	n := out.hintmaskSize
+	if n < 0 || n > 12 || int(n) > len(state.instructions) {
+		return nil, errInvalidCFFTable
+	}
+	bits := append([]byte(nil), state.instructions[:n]...)
+	state.SkipBytes(n)
+	return bits, nil
+}
+
 func (out *CharstringReader) move(pt Point) {
 	out.ensureClosePath()
 

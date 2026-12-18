@@ -1,3 +1,7 @@
+The optional font/cff/hinting package includes code distributed under
+the FreeType License. See font/cff/hinting/FTL.TXT and doc.go.
+The following terms apply to the rest of this project.
+
 This project is provided under the terms of the UNLICENSE or
 the BSD license denoted by the following SPDX identifier:
 
