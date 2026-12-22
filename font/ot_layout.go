@@ -2,7 +2,13 @@
 
 package font
 
-import "github.com/go-text/typesetting/font/opentype/tables"
+import (
+	"errors"
+
+	"github.com/go-text/typesetting/font/opentype/tables"
+)
+
+var errMissingCoverage = errors.New("invalid lookup subtable: missing coverage")
 
 // shared between GSUB and GPOS
 type Layout struct {
@@ -12,7 +18,7 @@ type Layout struct {
 }
 
 func newLayout(table tables.Layout) Layout {
-	fCount := len(table.FeatureList.Features)
+	fCount, lCount := len(table.FeatureList.Features), len(table.LookupList.Lookups)
 	out := Layout{
 		Scripts:  make([]Script, len(table.ScriptList.Scripts)),
 		Features: make([]Feature, fCount),
@@ -30,6 +36,7 @@ func newLayout(table tables.Layout) Layout {
 		}
 	}
 	for i, f := range table.FeatureList.Features {
+		f.LookupListIndices = sanitizeIndices(f.LookupListIndices, lCount)
 		out.Features[i] = Feature{
 			Feature: f,
 			Tag:     table.FeatureList.Records[i].Tag,
@@ -37,6 +44,13 @@ func newLayout(table tables.Layout) Layout {
 	}
 	if table.FeatureVariations != nil {
 		out.FeatureVariations = table.FeatureVariations.FeatureVariationRecords
+		for _, record := range out.FeatureVariations {
+			substitutions := record.Substitutions.Substitutions
+			for i := range substitutions {
+				alternate := &substitutions[i].AlternateFeature
+				alternate.LookupListIndices = sanitizeIndices(alternate.LookupListIndices, lCount)
+			}
+		}
 	}
 	return out
 }
@@ -46,6 +60,25 @@ func sanitizeLangSys(langSys *tables.LangSys, featuresCount int) {
 		// invalid index : replace it by the sentinel value
 		langSys.RequiredFeatureIndex = 0xFFFF
 	}
+	langSys.FeatureIndices = sanitizeIndices(langSys.FeatureIndices, featuresCount)
+}
+
+// sanitizeIndices removes the indices which are out of range.
+// The slice is only copied for invalid fonts.
+func sanitizeIndices(indices []uint16, count int) []uint16 {
+	for i, index := range indices {
+		if int(index) < count {
+			continue
+		}
+		valid := append([]uint16(nil), indices[:i]...)
+		for _, index := range indices[i+1:] {
+			if int(index) < count {
+				valid = append(valid, index)
+			}
+		}
+		return valid
+	}
+	return indices
 }
 
 type Script struct {
@@ -171,6 +204,10 @@ func newGSUB(table tables.Layout) (GSUB, error) {
 				}
 			}
 
+			if subtables[j].Cov() == nil {
+				return GSUB{}, errMissingCoverage
+			}
+
 			// sanitize each lookup
 			switch subtable := subtables[j].(type) {
 			case tables.MultipleSubs:
@@ -224,6 +261,10 @@ func newGPOS(table tables.Layout) (GPOS, error) {
 				if err != nil {
 					return GPOS{}, err
 				}
+			}
+
+			if subtables[j].Cov() == nil {
+				return GPOS{}, errMissingCoverage
 			}
 
 			// sanitize each lookup
