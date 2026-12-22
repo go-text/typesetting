@@ -544,6 +544,84 @@ func (sm SegmentMaps) Map(value Coord) Coord {
 	return before.ToCoordinate + Coord(math.Round(float64(after.ToCoordinate-before.ToCoordinate)*float64(value-before.FromCoordinate))/denom)
 }
 
+// MapFloat is like [SegmentMaps.Map], but works on unrounded normalized
+// coordinates (-1 to 1), as hb_ot_var_normalize_coords does.
+func (sm SegmentMaps) MapFloat(value float32) float32 {
+	// copied from harfbuzz/src/hb-ot-var-avar-table.hh (map_float)
+
+	l := sm.AxisValueMaps
+	from := func(i int) float32 { return float32(l[i].FromCoordinate) / (1 << 14) }
+	to := func(i int) float32 { return float32(l[i].ToCoordinate) / (1 << 14) }
+
+	if len(l) == 0 {
+		return value
+	} else if len(l) == 1 {
+		return value - from(0) + to(0)
+	}
+
+	start := 0
+	end := len(l)
+	if from(start) == -1 && to(start) == -1 && from(start+1) == -1 {
+		start++
+	}
+	if from(end-1) == 1 && to(end-1) == 1 && from(end-2) == 1 {
+		end--
+	}
+
+	var i int
+	for i = start; i < end; i++ {
+		if value == from(i) {
+			break
+		}
+	}
+	if i < end {
+		j := i
+		for ; j+1 < end; j++ {
+			if value != from(j+1) {
+				break
+			}
+		}
+		if i == j {
+			return to(i)
+		}
+		if i+2 == j {
+			return to(i + 1)
+		}
+		if value < 0 {
+			return to(j)
+		}
+		if value > 0 {
+			return to(i)
+		}
+		if abs32(to(i)) < abs32(to(j)) {
+			return to(i)
+		}
+		return to(j)
+	}
+
+	for i = start; i < end; i++ {
+		if value < from(i) {
+			break
+		}
+	}
+	if i == start {
+		return value - from(start) + to(start)
+	}
+	if i == end {
+		return value - from(end-1) + to(end-1)
+	}
+
+	denom := from(i) - from(i-1) // Can't be zero by now.
+	return to(i-1) + ((to(i)-to(i-1))*(value-from(i-1)))/denom
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 type AxisValueMap struct {
 	FromCoordinate Coord // A normalized coordinate value obtained using default normalization.
 	ToCoordinate   Coord // The modified, normalized coordinate value.
