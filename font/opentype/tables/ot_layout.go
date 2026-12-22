@@ -345,6 +345,9 @@ func (pp *PairPos) Sanitize() error {
 			return fmt.Errorf("GPOS: invalid PairPos1 sets count (%d > %d)", exp, got)
 		}
 	} else if f2, isFormat2 := pp.Data.(PairPosData2); isFormat2 {
+		if f2.ClassDef1 == nil || f2.ClassDef2 == nil {
+			return errors.New("GPOS: invalid PairPos2: missing class definition")
+		}
 		if exp, got := f2.ClassDef1.Extent(), int(f2.class1Count); exp != got {
 			return fmt.Errorf("GPOS: invalid PairPos2 class1 count (%d != %d)", exp, got)
 		}
@@ -358,6 +361,9 @@ func (pp *PairPos) Sanitize() error {
 func (mp *MarkBasePos) Sanitize() error {
 	if exp, got := mp.markCoverage.Len(), len(mp.MarkArray.MarkRecords); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkBasePos marks count (%d != %d)", exp, got)
+	}
+	if mp.BaseCoverage == nil {
+		return errors.New("GPOS: invalid MarkBasePos: missing base coverage")
 	}
 	if exp, got := mp.BaseCoverage.Len(), len(mp.BaseArray.baseRecords); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkBasePos marks count (%d != %d)", exp, got)
@@ -376,6 +382,9 @@ func (mp *MarkLigPos) Sanitize() error {
 	if exp, got := mp.MarkCoverage.Len(), len(mp.MarkArray.MarkAnchors); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkLigPos marks count (%d != %d)", exp, got)
 	}
+	if mp.LigatureCoverage == nil {
+		return errors.New("GPOS: invalid MarkLigPos: missing ligature coverage")
+	}
 	if exp, got := mp.LigatureCoverage.Len(), len(mp.LigatureArray.LigatureAttachs); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkLigPos ligatures count (%d != %d)", exp, got)
 	}
@@ -389,6 +398,9 @@ func (mp *MarkLigPos) Sanitize() error {
 func (mp *MarkMarkPos) Sanitize() error {
 	if exp, got := mp.Mark1Coverage.Len(), len(mp.Mark1Array.MarkRecords); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkMarkPos marks count (%d != %d)", exp, got)
+	}
+	if mp.Mark2Coverage == nil {
+		return errors.New("GPOS: invalid MarkMarkPos: missing base mark coverage")
 	}
 	if exp, got := mp.Mark2Coverage.Len(), len(mp.Mark2Array.mark2Records); exp != got {
 		return fmt.Errorf("GPOS: invalid MarkMarkPos base marks count (%d != %d)", exp, got)

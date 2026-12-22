@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -19,11 +20,81 @@ func ParseCOLR(src []byte) (COLR1, error) {
 	case 0:
 		return COLR1{colr0: header}, nil
 	case 1:
+		if err := checkPaintGraph(src); err != nil {
+			return COLR1{}, err
+		}
 		out, _, err := ParseCOLR1(src)
 		return out, err
 	default:
 		return COLR1{}, fmt.Errorf("unsupported version for COLR: %d", header.Version)
 	}
+}
+
+const (
+	// maximum number of paint tables, where a shared table counts each time it is used
+	maxPaintTables = 1 << 20
+	// maximum depth of nested paint tables, as in Harfbuzz
+	maxPaintNesting = 64
+)
+
+// checkPaintGraph makes sure that parsing the paint tables of a COLR v1 table is reasonable.
+//
+// A paint table is parsed again each time an offset points to it. PaintComposite has two such offsets:
+// a chain of n tables, where both offsets of each table point to the next one, would yield 2^n tables.
+//
+// Out of range offsets are ignored here: they are reported by the actual parsing.
+func checkPaintGraph(src []byte) error {
+	readUint := func(offset, size int) int {
+		if offset < 0 || offset > len(src)-size {
+			return 0
+		}
+		var out uint32
+		for _, b := range src[offset : offset+size] {
+			out = out<<8 | uint32(b)
+		}
+		return int(out)
+	}
+
+	total := 0
+	// walk returns false if there are too many tables, or if they are too deeply nested
+	var walk func(offset, depth int) bool
+	walk = func(offset, depth int) bool {
+		total++
+		if total > maxPaintTables || depth > maxPaintNesting {
+			return false
+		}
+		child := func(field int) bool {
+			o := readUint(offset+field, 3)
+			return o == 0 || walk(offset+o, depth+1)
+		}
+		switch format := readUint(offset, 1); {
+		case format == 32: // PaintComposite
+			return child(1) && child(5)
+		case format == 10 || 12 <= format && format <= 31: // PaintGlyph and transformations
+			return child(1)
+		}
+		return true
+	}
+
+	checkList := func(list, recordSize, offsetField int) error {
+		if list <= 0 {
+			return nil
+		}
+		for i, L := 0, readUint(list, 4); i < L; i++ {
+			record := list + 4 + i*recordSize
+			if record < 0 || record > len(src)-recordSize {
+				break
+			}
+			if !walk(list+readUint(record+offsetField, 4), 0) {
+				return errors.New("invalid COLR table: too many paint tables")
+			}
+		}
+		return nil
+	}
+	if err := checkList(readUint(14, 4), 6, 2); err != nil { // BaseGlyphList
+		return err
+	}
+	return checkList(readUint(18, 4), 4, 0) // LayerList
 }
 
 // https://learn.microsoft.com/en-us/typography/opentype/spec/colr#colr-table-formats
@@ -109,8 +180,8 @@ type LayerList struct {
 
 // Resolve returns an error for invalid (out of bounds) indices
 func (ll LayerList) Resolve(paint PaintColrLayers) ([]PaintTable, error) {
-	last := paint.FirstLayerIndex + uint32(paint.NumLayers)
-	if L := len(ll.paintTables); int(last) > L {
+	last := uint64(paint.FirstLayerIndex) + uint64(paint.NumLayers)
+	if L := len(ll.paintTables); last > uint64(L) {
 		return nil, fmt.Errorf("out of bounds PaintColrLayers: expected %d, got %d", last, L)
 	}
 	return ll.paintTables[paint.FirstLayerIndex:last], nil
