@@ -687,8 +687,15 @@ func (b *Buffer) reverseRange(start, end int) {
 		return
 	}
 	info := b.Info[start:end]
-	pos := b.Pos[start:end]
 	L := len(info)
+	if len(b.Pos) < len(b.Info) {
+		// glyphs have been inserted, and the positions are not set yet
+		for i, j := 0, L-1; i < j; i, j = i+1, j-1 {
+			info[i], info[j] = info[j], info[i]
+		}
+		return
+	}
+	pos := b.Pos[start:end]
 	_ = pos[L-1] // BCE
 	for i := L/2 - 1; i >= 0; i-- {
 		opp := L - 1 - i

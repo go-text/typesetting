@@ -117,7 +117,16 @@ type matcherFunc struct {
 var matchGlyph = matcherFunc{}
 
 // interprets `value` as a Class
-func matchClass(class tables.ClassDef) matcherFunc { return matcherFunc{class: class} }
+func matchClass(class tables.ClassDef) matcherFunc { return matcherFunc{class: classDefOrEmpty(class)} }
+
+// classDefOrEmpty returns [class], or, if it is absent from the font,
+// a definition where all the glyphs have class 0.
+func classDefOrEmpty(class tables.ClassDef) tables.ClassDef {
+	if class == nil {
+		return tables.ClassDef1{}
+	}
+	return class
+}
 
 // interprets `value` as an index in coverage array
 func matchCoverage(covs []tables.Coverage) matcherFunc { return matcherFunc{covs: covs} }
@@ -128,7 +137,11 @@ func (m matcherFunc) match(gid gID, value uint16) bool {
 		return uint16(c) == value
 	}
 	if m.covs != nil {
-		_, covered := m.covs[value].Index(gid)
+		cov := m.covs[value]
+		if cov == nil { // absent from the font
+			return false
+		}
+		_, covered := cov.Index(gid)
 		return covered
 	}
 	return gid == gID(value)
@@ -455,7 +468,7 @@ func (c *otApplyContext) matchPropertiesMark(info *GlyphInfo, glyphProps uint16,
 	 * matchProps has the set index. */
 	if uint16(matchProps)&font.UseMarkFilteringSet != 0 {
 		sets := c.gdef.MarkGlyphSetsDef.Coverages
-		if set := matchProps >> 16; set < uint32(len(sets)) {
+		if set := matchProps >> 16; set < uint32(len(sets)) && sets[set] != nil {
 			_, has := sets[set].Index(gID(info.Glyph))
 			return has
 		}
@@ -605,7 +618,7 @@ func (c *wouldApplyContext) wouldApplyLookupContext1(data tables.SequenceContext
 }
 
 func (c *wouldApplyContext) wouldApplyLookupContext2(data tables.SequenceContextFormat2, _ int, glyphID GID) bool {
-	class, _ := data.ClassDef.Class(gID(glyphID))
+	class, _ := classDefOrEmpty(data.ClassDef).Class(gID(glyphID))
 	if int(class) >= len(data.ClassSeqRuleSet) {
 		return false
 	}
@@ -644,7 +657,7 @@ func (c *wouldApplyContext) wouldApplyLookupChainedContext1(data tables.ChainedS
 }
 
 func (c *wouldApplyContext) wouldApplyLookupChainedContext2(data tables.ChainedSequenceContextFormat2, _ int, glyphID GID) bool {
-	class, _ := data.InputClassDef.Class(gID(glyphID))
+	class, _ := classDefOrEmpty(data.InputClassDef).Class(gID(glyphID))
 	if int(class) >= len(data.ChainedClassSeqRuleSet) {
 		return false
 	}
@@ -1086,7 +1099,7 @@ func (c *otApplyContext) applyLookupContext1(data tables.SequenceContextFormat1,
 }
 
 func (c *otApplyContext) applyLookupContext2(data tables.SequenceContextFormat2, _ int, glyphID GID) bool {
-	class, _ := data.ClassDef.Class(gID(glyphID))
+	class, _ := classDefOrEmpty(data.ClassDef).Class(gID(glyphID))
 	var ruleSet tables.SequenceRuleSet
 	if int(class) < len(data.ClassSeqRuleSet) {
 		ruleSet = data.ClassSeqRuleSet[class]
@@ -1121,7 +1134,7 @@ func (c *otApplyContext) applyLookupChainedContext1(data tables.ChainedSequenceC
 }
 
 func (c *otApplyContext) applyLookupChainedContext2(data tables.ChainedSequenceContextFormat2, _ int, glyphID GID) bool {
-	class, _ := data.InputClassDef.Class(gID(glyphID))
+	class, _ := classDefOrEmpty(data.InputClassDef).Class(gID(glyphID))
 	var ruleSet tables.ChainedClassSequenceRuleSet
 	if int(class) < len(data.ChainedClassSeqRuleSet) {
 		ruleSet = data.ChainedClassSeqRuleSet[class]

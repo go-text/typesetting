@@ -851,6 +851,9 @@ func (sp *otShapePlan) aatLayoutPosition(font *Font, buffer *Buffer) {
 }
 
 func collectLookupGlyphs(dst *intSet, src tables.AatLookupMixed) {
+	if src == nil { // absent from the font
+		return
+	}
 	for _, r := range src.Coverage() {
 		dst.addRange(uint32(r[0]), uint32(r[1]))
 	}
