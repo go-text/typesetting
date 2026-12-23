@@ -28,23 +28,24 @@ type Logger interface {
 // The family substitution algorithm is copied from fontconfig
 // and the match algorithm is inspired from Rust font-kit library
 
+// ErrIndexNotWritten is returned when the system fonts are loaded, but their
+// index could not be written on disk, for instance on a read-only file system.
+//
+// The fonts are usable nonetheless, so that a program may ignore this error: the
+// only consequence is that its next start will scan the fonts again.
+//
+// The returned error also wraps the cause of the failure: use [errors.Is] to check for it.
+var ErrIndexNotWritten = errors.New("system fonts index not written")
+
 // SystemFonts loads the system fonts, using an index stored in [cacheDir].
 // See [FontMap.UseSystemFonts] for more details.
 //
+// The fonts are also returned with an [ErrIndexNotWritten] error.
+//
 // If [logger] is nil, log.Default() is used.
 func SystemFonts(logger Logger, cacheDir string) ([]Footprint, error) {
-	if logger == nil {
-		logger = log.New(log.Writer(), "fontscan", log.Flags())
-	}
-
-	// safe for concurrent use; the fonts are loaded once
-	err := initSystemFonts(logger, cacheDir)
-	if err != nil {
-		return nil, err
-	}
-
-	// systemFonts is read-only, so may be used concurrently
-	return systemFonts.flatten(), nil
+	index, err := loadSystemFonts(logger, cacheDir)
+	return index.flatten(), err
 }
 
 // SystemFontsNoCache is the same as [SystemFonts], without the index on disk.
@@ -52,34 +53,8 @@ func SystemFonts(logger Logger, cacheDir string) ([]Footprint, error) {
 //
 // If [logger] is nil, log.Default() is used.
 func SystemFontsNoCache(logger Logger) ([]Footprint, error) {
-	if logger == nil {
-		logger = log.New(log.Writer(), "fontscan", log.Flags())
-	}
-
-	// safe for concurrent use; the fonts are loaded once
-	err := initSystemFontsNoCache(logger)
-	if err != nil {
-		return nil, err
-	}
-
-	// systemFonts is read-only, so may be used concurrently
-	return systemFonts.flatten(), nil
-}
-
-// SystemFontsIndexStored reports whether the index of the system fonts is on
-// disk, so that the next start of the program does not scan them all again.
-//
-// It is false until the system fonts are loaded, and stays false when they
-// are loaded by [FontMap.UseSystemFontsNoCache] or [SystemFontsNoCache], or
-// when [FontMap.UseSystemFonts] or [SystemFonts] could not write the index in
-// their cache directory, which is not an error for them.
-//
-// It is safe for concurrent use.
-func SystemFontsIndexStored() bool {
-	systemFontsLock.Lock()
-	defer systemFontsLock.Unlock()
-
-	return systemFontsStored
+	index, err := loadSystemFontsNoCache(logger)
+	return index.flatten(), err
 }
 
 // FontMap provides a mechanism to select a [font.Face] from a font description.
@@ -159,22 +134,20 @@ func (fm *FontMap) SetRuneCacheSize(size int) {
 // be inferred without access to the Java runtime environment of the application.
 //
 // The cache only speeds up the scan: if it can not be written, for instance on
-// a read-only file system, the fonts are loaded nonetheless and the failure is
-// logged. [SystemFontsIndexStored] reports it. An error is returned when no cache directory is given nor inferred,
-// or when no font is found. It is not retained: a later call tries again.
+// a read-only file system, or if no cache directory is given nor inferred, the
+// fonts are added nonetheless and [ErrIndexNotWritten] is returned. With any
+// other error, no font is added. Errors are not retained: a later call tries again.
+//
+// The index is written once: it is not duplicated by a later call with an other directory.
 //
 // Multiple font maps may call this method concurrently, without duplicating
 // the work of finding the system fonts.
 func (fm *FontMap) UseSystemFonts(cacheDir string) error {
-	// safe for concurrent use; the fonts are loaded once
-	err := initSystemFonts(fm.logger, cacheDir)
-	if err != nil {
-		return err
+	index, err := loadSystemFonts(fm.logger, cacheDir)
+	if index != nil {
+		fm.addSystemFonts(index.flatten())
 	}
-
-	// systemFonts is read-only, so may be used concurrently
-	fm.addSystemFonts(systemFonts.flatten())
-	return nil
+	return err
 }
 
 // UseSystemFontsNoCache is the same as [FontMap.UseSystemFonts], without the
@@ -192,14 +165,11 @@ func (fm *FontMap) UseSystemFonts(cacheDir string) error {
 // after this method does not scan the fonts again, and writes their index in
 // its cache directory, to be used the next time the program starts.
 func (fm *FontMap) UseSystemFontsNoCache() error {
-	// safe for concurrent use; the fonts are loaded once
-	err := initSystemFontsNoCache(fm.logger)
+	index, err := loadSystemFontsNoCache(fm.logger)
 	if err != nil {
 		return err
 	}
-
-	// systemFonts is read-only, so may be used concurrently
-	fm.addSystemFonts(systemFonts.flatten())
+	fm.addSystemFonts(index.flatten())
 	return nil
 }
 
@@ -231,152 +201,140 @@ func (fm *FontMap) appendFootprints(footprints ...Footprint) {
 	}
 }
 
-// systemFonts is a global index of the system fonts.
-// systemFontsLock protects the initial assignment,
-// and `systemFonts` use is then read-only
-var (
-	systemFontsLock sync.Mutex
-	systemFonts     systemFontsIndex
+// systemFonts is the index shared by all the font maps of the process.
+var systemFonts sharedIndex
 
-	// systemFontsStored is true when the index is on disk.
-	// Otherwise, systemFontsStoreTried is the last path where
-	// writing it failed, which is not tried again.
-	systemFontsStored     bool
-	systemFontsStoreTried string
-)
+// sharedIndex is an index of the system fonts, loaded on first use.
+type sharedIndex struct {
+	mu sync.Mutex
 
-func cacheDir(userProvided string) (string, error) {
-	if userProvided != "" {
-		return userProvided, nil
-	}
-	// load an existing index
-	return platformCacheDir()
+	// index is nil until the fonts are loaded. Its content is never modified,
+	// so that it may be used without holding [mu] once returned by [load].
+	index systemFontsIndex
+
+	// onDisk is true if [index] is the same as the one in the cache file.
+	onDisk bool
 }
 
-// initSystemFonts scan the system fonts and update `SystemFonts`.
-// If the returned error is nil, `SystemFonts` is guaranteed to contain
-// at least one valid font.Face.
-// It is protected by a mutex, and is then safe to use by multiple goroutines.
-//
-// The fonts are loaded once, but an error is not retained : the next call
-// tries again.
-//
-// The index on disk only speeds up the scan : failing to write it is logged
-// and is not an error. It is also written when the fonts have been loaded by
-// [initSystemFontsNoCache].
-func initSystemFonts(logger Logger, userCacheDir string) error {
+// systemFontsCachePath returns the path of the index, in the given directory
+// or in the one of the platform if it is empty.
+func systemFontsCachePath(userCacheDir string) (string, error) {
 	const cacheFilePattern = "font_index_v%d.cache"
 
-	systemFontsLock.Lock()
-	defer systemFontsLock.Unlock()
-
-	dir, err := cacheDir(userCacheDir)
-	if err != nil {
-		if systemFonts != nil { // the fonts are usable without the index on disk
-			return nil
-		}
-		return err
-	}
-	cachePath := filepath.Join(dir, fmt.Sprintf(cacheFilePattern, cacheFormatVersion))
-
-	if systemFonts == nil {
-		systemFonts, systemFontsStored, err = refreshSystemFontsIndex(logger, cachePath)
+	dir := userCacheDir
+	if dir == "" {
+		var err error
+		dir, err = platformCacheDir()
 		if err != nil {
-			return err
+			return "", err
 		}
-	} else if !systemFontsStored && systemFontsStoreTried != cachePath {
-		systemFontsStored = storeFontsIndex(logger, systemFonts, cachePath)
 	}
-
-	if !systemFontsStored {
-		systemFontsStoreTried = cachePath
-	}
-
-	return nil
+	return filepath.Join(dir, fmt.Sprintf(cacheFilePattern, cacheFormatVersion)), nil
 }
 
-// storeFontsIndex writes the index in the cache file and returns true
-// if it succeeds. A failure is logged.
-func storeFontsIndex(logger Logger, index systemFontsIndex, cachePath string) bool {
-	err := index.serializeToFile(cachePath)
-	if err != nil {
-		logger.Printf("system fonts index not written, the next start will scan the fonts again: %s", err)
-		return false
+// loadSystemFonts returns the index of the system fonts, which is scanned once,
+// and makes sure it is on disk.
+//
+// If the returned index is not nil, it contains at least one valid font.Face,
+// and the error is either nil or [ErrIndexNotWritten].
+//
+// It is safe to use by multiple goroutines.
+func loadSystemFonts(logger Logger, userCacheDir string) (systemFontsIndex, error) {
+	systemFonts.mu.Lock()
+	defer systemFonts.mu.Unlock()
+
+	cachePath, pathErr := systemFontsCachePath(userCacheDir)
+	index, err := systemFonts.load(logger, cachePath, DefaultFontDirectories)
+	if err == nil && pathErr != nil && !systemFonts.onDisk {
+		err = fmt.Errorf("%w: %w", ErrIndexNotWritten, pathErr)
 	}
-	return true
+	return index, err
 }
 
-// initSystemFontsNoCache is the same as initSystemFonts, but the index is
+// loadSystemFontsNoCache is the same as [loadSystemFonts], but the index is
 // neither read from nor written to the disk.
-func initSystemFontsNoCache(logger Logger) error {
-	systemFontsLock.Lock()
-	defer systemFontsLock.Unlock()
+func loadSystemFontsNoCache(logger Logger) (systemFontsIndex, error) {
+	systemFonts.mu.Lock()
+	defer systemFonts.mu.Unlock()
 
-	if systemFonts != nil {
-		return nil
-	}
-
-	var err error
-	systemFonts, _, err = refreshSystemFontsIndex(logger, "")
-	return err
+	return systemFonts.load(logger, "", DefaultFontDirectories)
 }
 
-// refreshSystemFontsIndex scans the system fonts, reusing the index stored at
-// [cachePath] for the files that have not changed.
-// See [refreshFontsIndex] for the returned values.
-func refreshSystemFontsIndex(logger Logger, cachePath string) (index systemFontsIndex, stored bool, err error) {
-	fontDirectories, err := DefaultFontDirectories(logger)
+// load scans the fonts in [fontDirs] if it is not already done, reusing the
+// index stored in [cachePath] for the files that have not changed.
+// The index is then written in [cachePath], if it is not already on disk.
+//
+// If [cachePath] is empty, the index is neither read from nor written to the disk.
+//
+// [si.mu] must be held.
+func (si *sharedIndex) load(logger Logger, cachePath string, fontDirs func(Logger) ([]string, error)) (systemFontsIndex, error) {
+	if logger == nil {
+		logger = log.New(log.Writer(), "fontscan", log.Flags())
+	}
+
+	if si.index == nil {
+		var current systemFontsIndex
+		if cachePath != "" {
+			var err error
+			current, err = deserializeIndexFile(cachePath)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				// The cache file is missing on first run. Any other error means the
+				// cache is corrupt, and the scan starts from scratch.
+				logger.Printf("ignoring invalid font index cache %q: %v", cachePath, err)
+			}
+		}
+
+		updated, upToDate, err := updateFontsIndex(logger, current, fontDirs)
+		if err != nil {
+			return nil, err
+		}
+		si.index, si.onDisk = updated, upToDate
+	}
+
+	if si.onDisk || cachePath == "" {
+		return si.index, nil
+	}
+
+	if err := si.index.serializeToFile(cachePath); err != nil {
+		return si.index, fmt.Errorf("%w: %w", ErrIndexNotWritten, err)
+	}
+	si.onDisk = true
+
+	return si.index, nil
+}
+
+// updateFontsIndex scans the fonts in [fontDirs], reusing the entries of
+// [current] for the files that have not changed.
+// [upToDate] is true if [current] already describes these fonts.
+func updateFontsIndex(logger Logger, current systemFontsIndex, fontDirs func(Logger) ([]string, error)) (updated systemFontsIndex, upToDate bool, err error) {
+	dirs, err := fontDirs(logger)
 	if err != nil {
 		return nil, false, fmt.Errorf("searching font directories: %s", err)
 	}
-	logger.Printf("using system font dirs %q", fontDirectories)
+	logger.Printf("using system font dirs %q", dirs)
 
-	return refreshFontsIndex(logger, cachePath, fontDirectories)
-}
-
-// refreshFontsIndex updates the index of the fonts in dirs, stored in cachePath.
-// If cachePath is empty, the index is neither read from nor written to the disk.
-//
-// stored is true if the returned index is the one on disk : failing to write it
-// is logged and is not an error.
-func refreshFontsIndex(logger Logger, cachePath string, dirs []string) (index systemFontsIndex, stored bool, err error) {
-	var currentIndex systemFontsIndex
-	if cachePath != "" {
-		currentIndex, err = deserializeIndexFile(cachePath)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			// The cache file is missing on first run. Any other error means the
-			// cache is corrupt, and the scan starts from scratch.
-			logger.Printf("ignoring invalid font index cache %q: %v", cachePath, err)
-		}
-	}
-
-	updatedIndex, err := scanFontFootprints(logger, currentIndex, dirs...)
+	updated, err = scanFontFootprints(logger, current, dirs...)
 	if err != nil {
 		return nil, false, fmt.Errorf("scanning system fonts: %s", err)
 	}
 
-	if len(currentIndex) != 0 && updatedIndex.sameFiles(currentIndex) {
-		// The cache is up to date: it was validated before being written.
+	if len(current) != 0 && updated.sameFiles(current) {
+		// The index is up to date: it was validated before being stored.
 		// Validating loads a whole font (the first one, which may be a 20 MB
 		// CJK font) and writing serializes the whole index, which would
 		// cost every process that uses the system fonts time and memory.
-		return updatedIndex, true, nil
+		return updated, true, nil
 	}
 
 	// since ResolveFace must always return a valid face, we make sure
 	// at least one font exists and is valid.
 	// Otherwise, the font map is useless; this is an extreme case anyway.
-	err = updatedIndex.assertValid()
+	err = updated.assertValid()
 	if err != nil {
 		return nil, false, fmt.Errorf("loading system fonts: %s", err)
 	}
 
-	if cachePath == "" {
-		return updatedIndex, false, nil
-	}
-
-	// write back the index in the cache file
-	return updatedIndex, storeFontsIndex(logger, updatedIndex, cachePath), nil
+	return updated, false, nil
 }
 
 // [AddFont] loads the faces contained in [fontFile] and add them to
@@ -721,7 +679,7 @@ func (fm *FontMap) ResolveFace(r rune) (face *font.Face) {
 	}
 
 	return fm.firstFace
-	// refreshSystemFontsIndex makes sure at least one face is valid
+	// updateFontsIndex makes sure at least one face is valid
 	// and AddFont also check for valid font files, meaning that
 	// a valid FontMap should always contain a valid face,
 	// and we should never return a nil face.
