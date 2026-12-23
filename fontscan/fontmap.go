@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/go-text/typesetting/font"
@@ -44,7 +45,7 @@ var ErrIndexNotWritten = errors.New("system fonts index not written")
 //
 // If [logger] is nil, log.Default() is used.
 func SystemFonts(logger Logger, cacheDir string) ([]Footprint, error) {
-	index, err := loadSystemFonts(logger, cacheDir)
+	index, err := loadSystemFonts(logger, cacheDir, false)
 	return index.flatten(), err
 }
 
@@ -53,8 +54,34 @@ func SystemFonts(logger Logger, cacheDir string) ([]Footprint, error) {
 //
 // If [logger] is nil, log.Default() is used.
 func SystemFontsNoCache(logger Logger) ([]Footprint, error) {
-	index, err := loadSystemFontsNoCache(logger)
+	index, err := loadSystemFontsNoCache(logger, false)
 	return index.flatten(), err
+}
+
+// RefreshSystemFonts scans the system fonts again, to find the ones installed,
+// modified or removed since they were loaded, and updates the index stored in
+// [cacheDir]. Only the new and modified files are read.
+//
+// [SystemFonts] and the new font maps then use the updated fonts. An existing
+// font map is not modified, so that this function may be called from any
+// goroutine: call [FontMap.UseSystemFonts] again to update it.
+//
+// [cacheDir] and [ErrIndexNotWritten] have the same meaning as in
+// [FontMap.UseSystemFonts]. With any other error, the fonts already loaded are kept.
+//
+// If [logger] is nil, log.Default() is used.
+func RefreshSystemFonts(logger Logger, cacheDir string) error {
+	_, err := loadSystemFonts(logger, cacheDir, true)
+	return err
+}
+
+// RefreshSystemFontsNoCache is the same as [RefreshSystemFonts], without the
+// index on disk: if there is one, it is left as it is.
+//
+// If [logger] is nil, log.Default() is used.
+func RefreshSystemFontsNoCache(logger Logger) error {
+	_, err := loadSystemFontsNoCache(logger, true)
+	return err
 }
 
 // FontMap provides a mechanism to select a [font.Face] from a font description.
@@ -81,9 +108,9 @@ type FontMap struct {
 
 	// built holds whether the candidates are populated.
 	built bool
-	// systemFontsAdded holds whether [UseSystemFonts] has already appended
-	// the system fonts to the database.
-	systemFontsAdded bool
+	// systemFonts is the index of the system fonts added to the database,
+	// or nil if [UseSystemFonts] has not been called.
+	systemFonts systemFontsIndex
 	// the candidates for the current query, which influences ResolveFace output
 	candidates candidates
 
@@ -140,12 +167,17 @@ func (fm *FontMap) SetRuneCacheSize(size int) {
 //
 // The index is written once: it is not duplicated by a later call with an other directory.
 //
+// Calling this method again has no effect on the font map, unless the fonts have
+// changed after a call to [RefreshSystemFonts]. In this case, its system fonts are
+// replaced by the updated ones, and the fonts added with [AddFont] and [AddFace] are kept.
+// The faces already returned by the font map are still valid.
+//
 // Multiple font maps may call this method concurrently, without duplicating
 // the work of finding the system fonts.
 func (fm *FontMap) UseSystemFonts(cacheDir string) error {
-	index, err := loadSystemFonts(fm.logger, cacheDir)
+	index, err := loadSystemFonts(fm.logger, cacheDir, false)
 	if index != nil {
-		fm.addSystemFonts(index.flatten())
+		fm.setSystemFonts(index)
 	}
 	return err
 }
@@ -165,26 +197,75 @@ func (fm *FontMap) UseSystemFonts(cacheDir string) error {
 // after this method does not scan the fonts again, and writes their index in
 // its cache directory, to be used the next time the program starts.
 func (fm *FontMap) UseSystemFontsNoCache() error {
-	index, err := loadSystemFontsNoCache(fm.logger)
+	index, err := loadSystemFontsNoCache(fm.logger, false)
 	if err != nil {
 		return err
 	}
-	fm.addSystemFonts(index.flatten())
+	fm.setSystemFonts(index)
 	return nil
 }
 
-// addSystemFonts appends the system fonts to the database, only once per font map.
-func (fm *FontMap) addSystemFonts(footprints []Footprint) {
-	if fm.systemFontsAdded {
+// setSystemFonts adds the system fonts to the database, replacing the ones of
+// a previous call if they have changed.
+func (fm *FontMap) setSystemFonts(index systemFontsIndex) {
+	if fm.systemFonts.sameFiles(index) {
 		return
 	}
-	fm.systemFontsAdded = true
 
-	fm.appendFootprints(footprints...)
+	fm.dropOutdatedFaces(index)
+	fm.systemFonts = index
+
+	// the system fonts keep their place among the user provided ones
+	database := fm.database
+	start := slices.IndexFunc(database, func(fp Footprint) bool { return !fp.isUserProvided })
+	if start == -1 {
+		start = len(database)
+	}
+	after := slices.DeleteFunc(slices.Clone(database[start:]), func(fp Footprint) bool { return !fp.isUserProvided })
+
+	fm.database = nil
+	clear(fm.scriptMap)
+	fm.appendFootprints(database[:start]...)
+	fm.appendFootprints(index.flatten()...)
+	fm.appendFootprints(after...)
 
 	fm.built = false
 
 	fm.lru.Clear()
+}
+
+// dropOutdatedFaces removes from the cache the faces of the system fonts which
+// are modified or missing in [updated].
+// [metaCache] is not changed, since the user may still use these faces.
+func (fm *FontMap) dropOutdatedFaces(updated systemFontsIndex) {
+	modTimes := make(map[string]timeStamp, len(updated))
+	for _, file := range updated {
+		modTimes[file.path] = file.modTime
+	}
+
+	// a user provided font may have the location of a system one
+	userProvided := make(map[Location]bool)
+	for _, fp := range fm.database {
+		if fp.isUserProvided {
+			userProvided[fp.Location] = true
+		}
+	}
+
+	for _, file := range fm.systemFonts {
+		if modTime, has := modTimes[file.path]; has && modTime == file.modTime {
+			continue
+		}
+		for _, fp := range file.footprints {
+			face, isLoaded := fm.faceCache[fp.Location]
+			if !isLoaded || userProvided[fp.Location] {
+				continue
+			}
+			delete(fm.faceCache, fp.Location)
+			if fm.firstFace == face {
+				fm.firstFace = nil
+			}
+		}
+	}
 }
 
 // appendFootprints adds the provided footprints to the database and maps their script
@@ -232,19 +313,19 @@ func systemFontsCachePath(userCacheDir string) (string, error) {
 	return filepath.Join(dir, fmt.Sprintf(cacheFilePattern, cacheFormatVersion)), nil
 }
 
-// loadSystemFonts returns the index of the system fonts, which is scanned once,
-// and makes sure it is on disk.
+// loadSystemFonts returns the index of the system fonts, which is scanned once
+// unless [rescan] is true, and makes sure it is on disk.
 //
 // If the returned index is not nil, it contains at least one valid font.Face,
 // and the error is either nil or [ErrIndexNotWritten].
 //
 // It is safe to use by multiple goroutines.
-func loadSystemFonts(logger Logger, userCacheDir string) (systemFontsIndex, error) {
+func loadSystemFonts(logger Logger, userCacheDir string, rescan bool) (systemFontsIndex, error) {
 	systemFonts.mu.Lock()
 	defer systemFonts.mu.Unlock()
 
 	cachePath, pathErr := systemFontsCachePath(userCacheDir)
-	index, err := systemFonts.load(logger, cachePath, DefaultFontDirectories)
+	index, err := systemFonts.load(logger, cachePath, rescan, DefaultFontDirectories)
 	if err == nil && pathErr != nil && !systemFonts.onDisk {
 		err = fmt.Errorf("%w: %w", ErrIndexNotWritten, pathErr)
 	}
@@ -253,28 +334,31 @@ func loadSystemFonts(logger Logger, userCacheDir string) (systemFontsIndex, erro
 
 // loadSystemFontsNoCache is the same as [loadSystemFonts], but the index is
 // neither read from nor written to the disk.
-func loadSystemFontsNoCache(logger Logger) (systemFontsIndex, error) {
+func loadSystemFontsNoCache(logger Logger, rescan bool) (systemFontsIndex, error) {
 	systemFonts.mu.Lock()
 	defer systemFonts.mu.Unlock()
 
-	return systemFonts.load(logger, "", DefaultFontDirectories)
+	return systemFonts.load(logger, "", rescan, DefaultFontDirectories)
 }
 
-// load scans the fonts in [fontDirs] if it is not already done, reusing the
-// index stored in [cachePath] for the files that have not changed.
+// load scans the fonts in [fontDirs] if it is not already done or if [rescan] is
+// true. The files that have not changed are not read again: they are found in the index
+// already loaded, or in the one stored in [cachePath].
 // The index is then written in [cachePath], if it is not already on disk.
 //
 // If [cachePath] is empty, the index is neither read from nor written to the disk.
 //
+// If the scan fails, the index already loaded is kept.
+//
 // [si.mu] must be held.
-func (si *sharedIndex) load(logger Logger, cachePath string, fontDirs func(Logger) ([]string, error)) (systemFontsIndex, error) {
+func (si *sharedIndex) load(logger Logger, cachePath string, rescan bool, fontDirs func(Logger) ([]string, error)) (systemFontsIndex, error) {
 	if logger == nil {
 		logger = log.New(log.Writer(), "fontscan", log.Flags())
 	}
 
-	if si.index == nil {
-		var current systemFontsIndex
-		if cachePath != "" {
+	if si.index == nil || rescan {
+		current, onDisk := si.index, si.onDisk
+		if current == nil && cachePath != "" {
 			var err error
 			current, err = deserializeIndexFile(cachePath)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -282,13 +366,14 @@ func (si *sharedIndex) load(logger Logger, cachePath string, fontDirs func(Logge
 				// cache is corrupt, and the scan starts from scratch.
 				logger.Printf("ignoring invalid font index cache %q: %v", cachePath, err)
 			}
+			onDisk = err == nil
 		}
 
 		updated, upToDate, err := updateFontsIndex(logger, current, fontDirs)
 		if err != nil {
 			return nil, err
 		}
-		si.index, si.onDisk = updated, upToDate
+		si.index, si.onDisk = updated, onDisk && upToDate
 	}
 
 	if si.onDisk || cachePath == "" {
