@@ -434,6 +434,31 @@ func (fs fontSet) retainsBestMatches(candidates []int, query font.Aspect) []int 
 	return candidates
 }
 
+// retainsBestMatchesByFamily is like [retainsBestMatches], but
+// selects the closest footprints to `query` among each family separately,
+// so that the family order of `candidates` takes precedence over the aspect,
+// as fontconfig does when sorting fallback fonts.
+// The families are returned in the order of their first appearance
+// in `candidates`, which is mutated and returned.
+func (fs fontSet) retainsBestMatchesByFamily(candidates []int, query font.Aspect) []int {
+	var (
+		families []string
+		groups   = map[string][]int{}
+	)
+	for _, index := range candidates {
+		family := fs[index].Family
+		if _, seen := groups[family]; !seen {
+			families = append(families, family)
+		}
+		groups[family] = append(groups[family], index)
+	}
+	out := candidates[:0]
+	for _, family := range families {
+		out = append(out, fs.retainsBestMatches(groups[family], query)...)
+	}
+	return out
+}
+
 // filterUserProvided selects the user inserted fonts, appending to
 // `candidates`, which is returned
 func (fs fontSet) filterUserProvided(candidates []int) []int {
