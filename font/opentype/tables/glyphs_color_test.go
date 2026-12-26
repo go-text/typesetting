@@ -95,3 +95,31 @@ func TestCOLR0LayerOverflow(t *testing.T) {
 	_, err := ParseCOLR(src)
 	tu.Assert(t, err != nil)
 }
+
+func TestInvalidCOLRSharing(t *testing.T) {
+	// a COLR table with one glyph and a chain of [count] paint tables, ended by a PaintSolid
+	newTable := func(count int, paint []byte) []byte {
+		out := make([]byte, 34)
+		out[1], out[17] = 1, 34 // version, baseGlyphListOffset
+		out = append(out, 0, 0, 0, 1, 0, 1, 0, 0, 0, 10)
+		for i := 0; i < count; i++ {
+			out = append(out, paint...)
+		}
+		return append(out, 2, 0, 0, 0x40, 0)
+	}
+	composite := []byte{32, 0, 0, 8, 3, 0, 0, 8} // source and backdrop are the next table
+	scale := []byte{20, 0, 0, 8, 0x40, 0, 0x40, 0}
+
+	_, err := ParseCOLR(newTable(10, composite))
+	tu.AssertNoErr(t, err)
+	_, err = ParseCOLR(newTable(60, composite)) // would be 2^61 tables
+	tu.Assert(t, err != nil)
+
+	_, err = ParseCOLR(newTable(20, scale))
+	tu.AssertNoErr(t, err)
+	_, err = ParseCOLR(newTable(100_000, scale))
+	tu.Assert(t, err != nil)
+
+	_, err = LayerList{}.Resolve(PaintColrLayers{NumLayers: 2, FirstLayerIndex: 0xFFFFFFFF})
+	tu.Assert(t, err != nil)
+}

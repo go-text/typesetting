@@ -69,6 +69,10 @@ func ParseKern(src []byte) (Kern, int, error) {
 		return Kern{}, 0, fmt.Errorf("unsupported kern table version: %d", major)
 	}
 
+	const minHeaderSize = 6 // of a subtable
+	if L := len(src); uint64(L) < minHeaderSize*uint64(numTables) {
+		return Kern{}, 0, fmt.Errorf("reading Kern: "+"EOF: expected length: %d, got %d", minHeaderSize*uint64(numTables), L)
+	}
 	out := make([]KernSubtable, numTables)
 	var (
 		err    error

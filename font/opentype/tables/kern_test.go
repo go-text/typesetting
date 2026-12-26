@@ -39,6 +39,12 @@ func TestParseKern(t *testing.T) {
 	}
 }
 
+func TestInvalidKernCount(t *testing.T) {
+	// 2^32 - 1 subtables in 8 bytes
+	_, _, err := ParseKern([]byte{0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF})
+	tu.Assert(t, err != nil)
+}
+
 func TestKern3(t *testing.T) {
 	table, err := td.Files.ReadFile("toys/tables/kern3.bin")
 	tu.AssertNoErr(t, err)

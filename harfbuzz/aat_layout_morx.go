@@ -245,6 +245,14 @@ func (dc driverContextContextual) isActionable(entry tables.AATStateEntry) bool 
 	return markIndex != 0xFFFF || currentIndex != 0xFFFF
 }
 
+// substitution returns the replacement for [glyph], if any
+func (dc *driverContextContextual) substitution(index uint16, glyph GID) (uint16, bool) {
+	if int(index) >= len(dc.table.Substitutions) || dc.table.Substitutions[index] == nil {
+		return 0, false
+	}
+	return dc.table.Substitutions[index].Class(gID(glyph))
+}
+
 func (dc *driverContextContextual) transition(buffer *Buffer, driver stateTableDriver, entry tables.AATStateEntry) {
 	/* Looks like CoreText applies neither mark nor current substitution for
 	 * end-of-text if mark was not explicitly set. */
@@ -258,8 +266,7 @@ func (dc *driverContextContextual) transition(buffer *Buffer, driver stateTableD
 		markIndex, currentIndex = entry.AsMorxContextual()
 	)
 	if markIndex != 0xFFFF {
-		lookup := dc.table.Substitutions[markIndex]
-		replacement, hasReplacement = lookup.Class(gID(buffer.Info[dc.mark].Glyph))
+		replacement, hasReplacement = dc.substitution(markIndex, buffer.Info[dc.mark].Glyph)
 	}
 	if hasReplacement {
 		buffer.unsafeToBreak(dc.mark, min(buffer.idx+1, len(buffer.Info)))
@@ -270,8 +277,7 @@ func (dc *driverContextContextual) transition(buffer *Buffer, driver stateTableD
 	hasReplacement = false
 	idx := min(buffer.idx, len(buffer.Info)-1)
 	if currentIndex != 0xFFFF {
-		lookup := dc.table.Substitutions[currentIndex]
-		replacement, hasReplacement = lookup.Class(gID(buffer.Info[idx].Glyph))
+		replacement, hasReplacement = dc.substitution(currentIndex, buffer.Info[idx].Glyph)
 	}
 
 	if hasReplacement {
@@ -336,6 +342,9 @@ func (dc *driverContextLigature) transition(buffer *Buffer, driver stateTableDri
 		cursor := dc.matchLength
 
 		actionIdx := entry.AsMorxLigature()
+		if int(actionIdx) > len(dc.table.LigatureAction) {
+			return
+		}
 		actionData := dc.table.LigatureAction[actionIdx:]
 
 		ligatureIdx := 0
@@ -368,7 +377,7 @@ func (dc *driverContextLigature) transition(buffer *Buffer, driver stateTableDri
 			}
 			offset := int32(uoffset)
 			componentIdx := int32(buffer.cur(0).Glyph) + offset
-			if int(componentIdx) >= len(dc.table.Components) {
+			if componentIdx < 0 || int(componentIdx) >= len(dc.table.Components) {
 				break
 			}
 			componentData := dc.table.Components[componentIdx]
@@ -482,6 +491,14 @@ func (driverContextInsertion) isActionable(entry tables.AATStateEntry) bool {
 	return entry.Flags&(miCurrentInsertCount|miMarkedInsertCount) != 0 && (current != 0xFFFF || marked != 0xFFFF)
 }
 
+// insertion returns the [count] glyphs starting at [start], or nothing if they are out of range
+func (dc *driverContextInsertion) insertion(start uint16, count int) []GID {
+	if int(start)+count > len(dc.insertionAction) {
+		return nil
+	}
+	return dc.insertionAction[start : int(start)+count]
+}
+
 func (dc *driverContextInsertion) transition(buffer *Buffer, driver stateTableDriver, entry tables.AATStateEntry) {
 	flags := entry.Flags
 
@@ -493,8 +510,8 @@ func (dc *driverContextInsertion) transition(buffer *Buffer, driver stateTableDr
 		if buffer.maxOps <= 0 {
 			return
 		}
-		start := markedInsertIndex
-		glyphs := dc.insertionAction[start:]
+		glyphs := dc.insertion(markedInsertIndex, count)
+		count = len(glyphs)
 
 		before := flags&miMarkedInsertBefore != 0
 
@@ -506,7 +523,7 @@ func (dc *driverContextInsertion) transition(buffer *Buffer, driver stateTableDr
 		}
 
 		/* TODO We ignore KashidaLike setting. */
-		dc.c.outputGlyphs(glyphs[:count])
+		dc.c.outputGlyphs(glyphs)
 
 		if buffer.idx < len(buffer.Info) && !before {
 			buffer.skipGlyph()
@@ -528,8 +545,8 @@ func (dc *driverContextInsertion) transition(buffer *Buffer, driver stateTableDr
 			return
 		}
 		buffer.maxOps -= count
-		start := currentInsertIndex
-		glyphs := dc.insertionAction[start:]
+		glyphs := dc.insertion(currentInsertIndex, count)
+		count = len(glyphs)
 
 		before := flags&miCurrentInsertBefore != 0
 
@@ -540,7 +557,7 @@ func (dc *driverContextInsertion) transition(buffer *Buffer, driver stateTableDr
 		}
 
 		/* TODO We ignore KashidaLike setting. */
-		dc.c.outputGlyphs(glyphs[:count])
+		dc.c.outputGlyphs(glyphs)
 
 		if buffer.idx < len(buffer.Info) && !before {
 			buffer.skipGlyph()

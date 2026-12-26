@@ -564,7 +564,9 @@ func loadHVtmx(hheaRaw, htmxRaw []byte, numGlyphs int) (*tables.Hhea, tables.Hmt
 		return nil, tables.Hmtx{}, err
 	}
 
-	hmtx, _, err := tables.ParseHmtx(htmxRaw, int(hhea.NumOfLongMetrics), numGlyphs-int(hhea.NumOfLongMetrics))
+	// invalid fonts may have more metrics than glyphs
+	sideBearingsCount := max(numGlyphs-int(hhea.NumOfLongMetrics), 0)
+	hmtx, _, err := tables.ParseHmtx(htmxRaw, int(hhea.NumOfLongMetrics), sideBearingsCount)
 	if err != nil {
 		return nil, tables.Hmtx{}, err
 	}
