@@ -546,7 +546,11 @@ func (vs variationSelector) getGlyph(r rune) (GID, uint8) {
 		} else if entry < r {
 			i = h + 1
 		} else {
-			return GID(vs.nonDefaultUVS[h].glyphID), VariantFound
+			gid := GID(vs.nonDefaultUVS[h].glyphID)
+			if gid == 0 {
+				return 0, VariantNotFound
+			}
+			return gid, VariantFound
 		}
 	}
 
