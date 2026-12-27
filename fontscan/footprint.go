@@ -2,7 +2,6 @@ package fontscan
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -123,14 +122,14 @@ func (fp *Footprint) isMonoHint() bool {
 }
 
 // loadFromDisk assume the footprint location refers to the file system
-func (fp *Footprint) loadFromDisk() (*font.Face, error) {
+func (fp *Footprint) loadFromDisk() (_ *font.Face, err error) {
 	location := fp.Location
 
-	file, err := os.Open(location.File)
+	file, release, err := openFontFile(location.File)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { release(err != nil) }()
 
 	loaders, err := ot.NewLoaders(file)
 	if err != nil {
