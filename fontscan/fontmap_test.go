@@ -2,13 +2,16 @@ package fontscan
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -235,27 +238,136 @@ func BenchmarkSetQuery(b *testing.B) {
 	}
 }
 
-func Test_refreshSystemFontsIndex(t *testing.T) {
-	dir := t.TempDir()
-	cachePath := filepath.Join(dir, "fonts.cache")
+// refreshFontsIndex loads the index of the fonts in [dirs], as a new process does.
+func refreshFontsIndex(logger Logger, cachePath string, dirs []string) (systemFontsIndex, error) {
+	var si sharedIndex
+	return si.load(logger, cachePath, false, func(Logger) ([]string, error) { return dirs, nil })
+}
 
+func TestLoadSystemFontsIndex(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "fonts.cache")
 	logger := log.New(io.Discard, "", 0)
-	_, err := refreshSystemFontsIndex(logger, cachePath)
+
+	var first, second sharedIndex
+	index, err := first.load(logger, cachePath, false, DefaultFontDirectories)
 	tu.AssertNoErr(t, err)
 
 	ti := time.Now()
-	_, err = refreshSystemFontsIndex(logger, cachePath)
+	cached, err := second.load(logger, cachePath, false, DefaultFontDirectories)
 	tu.AssertNoErr(t, err)
+	tu.AssertC(t, index.sameFiles(cached), "the scans should find the same fonts")
 
 	fmt.Printf("cache refresh in %s\n", time.Since(ti))
 }
 
-func TestInitSystemFonts(t *testing.T) {
-	logger := log.New(io.Discard, "", 0)
-	err := initSystemFonts(logger, t.TempDir())
-	tu.AssertNoErr(t, err)
+func TestUseSystemFontsNoCache(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("cache path inference requires HOME on these platforms")
+	}
+	// Other tests have already initialized the global index; start over
+	// with no cache directory available: nothing must need one.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	resetSystemFonts()
+	t.Cleanup(resetSystemFonts)
 
-	tu.AssertC(t, len(systemFonts.flatten()) != 0, "systemFonts should not be empty")
+	// run from an empty directory, to catch a file written with a relative path
+	dir := t.TempDir()
+	wd, err := os.Getwd()
+	tu.AssertNoErr(t, err)
+	tu.AssertNoErr(t, os.Chdir(dir))
+	t.Cleanup(func() { os.Chdir(wd) })
+
+	fm := NewFontMap(log.New(io.Discard, "", 0))
+	tu.AssertNoErr(t, fm.UseSystemFontsNoCache())
+	tu.AssertC(t, len(fm.database) != 0, "the font map should have the system fonts")
+	fm.SetQuery(Query{Families: []string{"sans-serif"}})
+	tu.AssertC(t, fm.ResolveFace('a') != nil, "a face should be found")
+
+	fonts, err := SystemFontsNoCache(nil)
+	tu.AssertNoErr(t, err)
+	tu.AssertC(t, len(fonts) == len(fm.database), "the system fonts should be loaded once")
+
+	tu.AssertC(t, len(cacheFiles(t, dir)) == 0, "no file should be written")
+}
+
+type countingLogger int
+
+func (cl *countingLogger) Printf(string, ...any) { *cl++ }
+
+// unwritableDir returns a directory which can not be created,
+// as on a read-only file system.
+func unwritableDir(t *testing.T) string {
+	file := filepath.Join(t.TempDir(), "file")
+	tu.AssertNoErr(t, os.WriteFile(file, nil, 0o600))
+	return filepath.Join(file, "cache")
+}
+
+func cacheFiles(t *testing.T, dir string) []os.DirEntry {
+	entries, err := os.ReadDir(dir)
+	tu.AssertNoErr(t, err)
+	return entries
+}
+
+func TestUseSystemFontsUnwritableCache(t *testing.T) {
+	resetSystemFonts()
+	t.Cleanup(resetSystemFonts)
+
+	cacheDir := unwritableDir(t)
+
+	// the fonts are loaded, without their index on disk
+	var logger countingLogger
+	fm := NewFontMap(&logger)
+	err := fm.UseSystemFonts(cacheDir)
+	tu.AssertC(t, errors.Is(err, ErrIndexNotWritten), "the failure should be reported")
+	var cause *fs.PathError
+	tu.AssertC(t, errors.As(err, &cause), "the cause should be reported")
+	tu.AssertC(t, len(fm.database) != 0, "the font map should have the system fonts")
+	fm.SetQuery(Query{Families: []string{"sans-serif"}})
+	tu.AssertC(t, fm.ResolveFace('a') != nil, "a face should be found")
+
+	// the failure is reported by each call, without a second scan
+	logged := logger
+	fonts, err := SystemFonts(&logger, cacheDir)
+	tu.AssertC(t, errors.Is(err, ErrIndexNotWritten), "the failure should be reported")
+	tu.AssertC(t, len(fonts) == len(fm.database), "the system fonts should be loaded once")
+
+	// it is not one for a program that does not want the index on disk
+	tu.AssertNoErr(t, NewFontMap(&logger).UseSystemFontsNoCache())
+
+	// the same directory receives the index once it is writable
+	tu.AssertNoErr(t, os.Remove(filepath.Dir(cacheDir)))
+	tu.AssertNoErr(t, NewFontMap(&logger).UseSystemFonts(cacheDir))
+	tu.AssertC(t, len(cacheFiles(t, cacheDir)) == 1, "the index should be written")
+	tu.AssertC(t, logger == logged, "the fonts should not be scanned again")
+}
+
+func TestUseSystemFontsAfterNoCache(t *testing.T) {
+	resetSystemFonts()
+	t.Cleanup(resetSystemFonts)
+
+	var logger countingLogger
+	fm := NewFontMap(&logger)
+	tu.AssertNoErr(t, fm.UseSystemFontsNoCache())
+
+	// the index in memory is written, without a second scan
+	logged := logger
+	dir := t.TempDir()
+	fm2 := NewFontMap(&logger)
+	tu.AssertNoErr(t, fm2.UseSystemFonts(dir))
+	tu.AssertC(t, logger == logged, "the fonts should not be scanned again")
+	tu.AssertC(t, len(fm2.database) == len(fm.database), "the system fonts should be loaded once")
+	tu.AssertC(t, len(cacheFiles(t, dir)) == 1, "the index should be written")
+
+	// and it is the one a later start reads
+	index, err := deserializeIndexFile(filepath.Join(dir, cacheFiles(t, dir)[0].Name()))
+	tu.AssertNoErr(t, err)
+	tu.AssertC(t, len(index.flatten()) == len(fm.database), "the index on disk should have the system fonts")
+
+	// once on disk, it is not written elsewhere
+	other := t.TempDir()
+	tu.AssertNoErr(t, NewFontMap(&logger).UseSystemFonts(other))
+	tu.AssertC(t, len(cacheFiles(t, other)) == 0, "the index should be written once")
 }
 
 func TestSystemFonts(t *testing.T) {
@@ -467,9 +579,9 @@ func TestResolve_SciptKhmer(t *testing.T) {
 
 func TestUseSystemFontsTwice(t *testing.T) {
 	fm := NewFontMap(nil)
-	fonts := []Footprint{{Family: "stub", Scripts: ScriptSet{language.Latin}}}
-	fm.addSystemFonts(fonts)
-	fm.addSystemFonts(fonts)
+	fonts := systemFontsIndex{{path: "stub", footprints: []Footprint{{Family: "stub", Scripts: ScriptSet{language.Latin}}}}}
+	fm.setSystemFonts(fonts)
+	fm.setSystemFonts(fonts)
 	tu.Assert(t, len(fm.database) == 1)
 	tu.Assert(t, len(fm.scriptMap[language.Latin]) == 1)
 }
@@ -485,7 +597,9 @@ func TestSetScriptUnchanged(t *testing.T) {
 }
 
 func resetSystemFonts() {
-	systemFonts, systemFontsErr, initSystemFontsOnce = nil, nil, sync.Once{}
+	systemFonts.mu.Lock()
+	defer systemFonts.mu.Unlock()
+	systemFonts.index, systemFonts.onDisk = nil, false
 }
 
 func TestSystemFontsInitializationError(t *testing.T) {
@@ -499,14 +613,223 @@ func TestSystemFontsInitializationError(t *testing.T) {
 	resetSystemFonts()
 	t.Cleanup(resetSystemFonts)
 
-	_, first := SystemFonts(nil, "")
-	if first == nil {
-		t.Fatal("expected cache path error")
+	// the same error is returned each time, and the fonts are usable
+	for range 2 {
+		fonts, err := SystemFonts(nil, "")
+		tu.AssertC(t, errors.Is(err, ErrIndexNotWritten), "expected cache path error")
+		tu.AssertC(t, len(fonts) != 0, "the system fonts should be loaded")
 	}
-	if _, err := SystemFonts(nil, ""); err != first {
-		t.Fatalf("second initialization: got %v, want %v", err, first)
+	fm := NewFontMap(nil)
+	tu.AssertC(t, errors.Is(fm.UseSystemFonts(""), ErrIndexNotWritten), "expected cache path error")
+	tu.AssertC(t, len(fm.database) != 0, "the font map should have the system fonts")
+
+	// there is no error when a directory is given, and the index is then on disk
+	tu.AssertNoErr(t, fm.UseSystemFonts(t.TempDir()))
+	tu.AssertNoErr(t, fm.UseSystemFonts(""))
+}
+
+func TestLoadSystemFontsError(t *testing.T) {
+	var si sharedIndex
+	logger := log.New(io.Discard, "", 0)
+	noFont := func(Logger) ([]string, error) { return []string{t.TempDir()}, nil }
+
+	// failing to load the fonts is an error each time
+	for range 2 {
+		index, err := si.load(logger, "", false, noFont)
+		tu.AssertC(t, index == nil && err != nil, "expected an error without fonts")
+		tu.AssertC(t, !errors.Is(err, ErrIndexNotWritten), "the fonts are not usable")
 	}
-	if err := NewFontMap(nil).UseSystemFonts(""); err != first {
-		t.Fatalf("font map initialization: got %v, want %v", err, first)
+}
+
+func TestRescanSystemFonts(t *testing.T) {
+	dir := t.TempDir()
+	amiri, roboto := filepath.Join(dir, "amiri.ttf"), filepath.Join(dir, "roboto.ttf")
+	copyFile(t, "../font/testdata/Amiri-Regular.ttf", amiri)
+	fontDirs := func(Logger) ([]string, error) { return []string{dir}, nil }
+	cachePath := filepath.Join(t.TempDir(), "index.cache")
+	logger := log.New(io.Discard, "", 0)
+
+	stored := func() int {
+		index, err := deserializeIndexFile(cachePath)
+		tu.AssertNoErr(t, err)
+		return len(index)
 	}
+
+	var si sharedIndex
+	_, err := si.load(logger, cachePath, false, fontDirs)
+	tu.AssertNoErr(t, err)
+
+	// a new font is only found by a rescan, which updates the index on disk
+	copyFile(t, "../font/testdata/Roboto-Regular.ttf", roboto)
+	index, err := si.load(logger, cachePath, false, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 1 && stored() == 1)
+	index, err = si.load(logger, cachePath, true, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 2 && stored() == 2)
+
+	// nothing is written when nothing has changed
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	tu.AssertNoErr(t, os.Chtimes(cachePath, old, old))
+	_, err = si.load(logger, cachePath, true, fontDirs)
+	tu.AssertNoErr(t, err)
+	info, err := os.Stat(cachePath)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, info.ModTime().Equal(old))
+
+	// when the write fails, the index in memory is ahead of the one on disk :
+	// it is reported until a write succeeds, even if the fonts do not change
+	tu.AssertNoErr(t, os.Remove(roboto))
+	unwritable := filepath.Join(unwritableDir(t), "index.cache")
+	for range 2 {
+		index, err = si.load(logger, unwritable, true, fontDirs)
+		tu.Assert(t, errors.Is(err, ErrIndexNotWritten))
+		tu.Assert(t, len(index) == 1 && stored() == 2)
+	}
+	_, err = si.load(logger, cachePath, false, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, stored() == 1)
+
+	// the same goes for a rescan without cache
+	copyFile(t, "../font/testdata/Roboto-Regular.ttf", roboto)
+	index, err = si.load(logger, "", true, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 2 && stored() == 1)
+	_, err = si.load(logger, cachePath, false, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, stored() == 2)
+
+	// a failed rescan keeps the fonts
+	tu.AssertNoErr(t, os.Remove(amiri))
+	tu.AssertNoErr(t, os.Remove(roboto))
+	_, err = si.load(logger, cachePath, true, fontDirs)
+	tu.Assert(t, err != nil && !errors.Is(err, ErrIndexNotWritten))
+	index, err = si.load(logger, cachePath, false, fontDirs)
+	tu.AssertNoErr(t, err)
+	tu.Assert(t, len(index) == 2 && stored() == 2)
+}
+
+func TestFontMapUpdateSystemFonts(t *testing.T) {
+	dir := t.TempDir()
+	amiri, roboto := filepath.Join(dir, "amiri.ttf"), filepath.Join(dir, "roboto.ttf")
+	copyFile(t, "../font/testdata/Amiri-Regular.ttf", amiri)
+	logger := log.New(io.Discard, "", 0)
+
+	fm := NewFontMap(logger)
+	addUserFont := func(fileID string) {
+		file, err := os.Open("../font/testdata/Roboto-Regular.ttf")
+		tu.AssertNoErr(t, err)
+		defer file.Close()
+		tu.AssertNoErr(t, fm.AddFont(file, fileID, fileID))
+	}
+	// update rescans the fonts and checks the content of the font map
+	update := func(expected ...string) {
+		t.Helper()
+		index, err := refreshFontsIndex(logger, "", []string{dir})
+		tu.AssertNoErr(t, err)
+		fm.setSystemFonts(index)
+
+		var got []string
+		for _, fp := range fm.database {
+			got = append(got, fp.Location.File)
+		}
+		tu.AssertC(t, slices.Equal(got, expected), fmt.Sprintf("unexpected fonts %q", got))
+		for script, indices := range fm.scriptMap {
+			for _, index := range indices {
+				tu.Assert(t, fm.database[index].Scripts.contains(script))
+			}
+		}
+	}
+	resolve := func(family string) *font.Face {
+		fm.SetQuery(Query{Families: []string{family}})
+		return fm.ResolveFace('a')
+	}
+
+	// the user fonts and their order are kept
+	addUserFont("user1")
+	update("user1", amiri)
+	addUserFont("user2")
+	user1, face := resolve("user1"), resolve("amiri")
+	tu.Assert(t, fm.FontLocation(face.Font).File == amiri)
+
+	// a font is installed
+	copyFile(t, "../font/testdata/Roboto-Regular.ttf", roboto)
+	update("user1", amiri, roboto, "user2")
+	tu.Assert(t, fm.FontLocation(resolve("roboto").Font).File == roboto)
+	tu.AssertC(t, resolve("amiri") == face && resolve("user1") == user1, "the other faces should not be loaded again")
+
+	// a font is modified
+	later := time.Now().Add(time.Minute)
+	tu.AssertNoErr(t, os.Chtimes(amiri, later, later))
+	update("user1", amiri, roboto, "user2")
+	newFace := resolve("amiri")
+	tu.AssertC(t, newFace != face, "the modified font should be loaded again")
+	tu.Assert(t, fm.FontLocation(newFace.Font).File == amiri)
+	tu.AssertC(t, fm.FontLocation(face.Font).File == amiri, "the previous face should still be known")
+
+	// a font is removed
+	tu.AssertNoErr(t, os.Remove(amiri))
+	update("user1", roboto, "user2")
+	_, has := fm.FindSystemFont("amiri")
+	tu.Assert(t, !has)
+	tu.Assert(t, fm.FontLocation(resolve("amiri").Font).File != amiri)
+}
+
+func TestFontMapUpdateFirstFace(t *testing.T) {
+	dir := t.TempDir()
+	amiri := filepath.Join(dir, "amiri.ttf")
+	copyFile(t, "../font/testdata/Amiri-Regular.ttf", amiri)
+	copyFile(t, "../font/testdata/Roboto-Regular.ttf", filepath.Join(dir, "roboto.ttf"))
+	logger := log.New(io.Discard, "", 0)
+
+	index, err := refreshFontsIndex(logger, "", []string{dir})
+	tu.AssertNoErr(t, err)
+	fm := NewFontMap(logger)
+	fm.setSystemFonts(index)
+	fm.SetQuery(Query{})
+	const unsupported = '\U0010FFFD'
+	tu.Assert(t, fm.FontLocation(fm.ResolveFace(unsupported).Font).File == amiri)
+
+	// the arbitrary face is not the one of a removed font
+	tu.AssertNoErr(t, os.Remove(amiri))
+	index, err = refreshFontsIndex(logger, "", []string{dir})
+	tu.AssertNoErr(t, err)
+	fm.setSystemFonts(index)
+	tu.Assert(t, fm.FontLocation(fm.ResolveFace(unsupported).Font).File != amiri)
+}
+
+func TestRefreshSystemFonts(t *testing.T) {
+	resetSystemFonts()
+	t.Cleanup(resetSystemFonts)
+	logger := log.New(io.Discard, "", 0)
+
+	// the fonts are loaded if needed
+	tu.AssertNoErr(t, RefreshSystemFontsNoCache(logger))
+	dir := t.TempDir()
+	tu.AssertNoErr(t, RefreshSystemFonts(logger, dir))
+	tu.AssertC(t, len(cacheFiles(t, dir)) == 1, "the index should be written")
+
+	// font maps may be used during a refresh
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := RefreshSystemFonts(logger, dir); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			fm := NewFontMap(logger)
+			if err := fm.UseSystemFonts(dir); err != nil {
+				t.Error(err)
+			}
+			fm.SetQuery(Query{Families: []string{"sans-serif"}})
+			if fm.ResolveFace('a') == nil {
+				t.Error("a face should be found")
+			}
+		}()
+	}
+	wg.Wait()
 }
