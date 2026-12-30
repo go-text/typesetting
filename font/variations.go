@@ -542,32 +542,15 @@ type Variation struct {
 	Value float32 // In design units
 }
 
-// VariationAxis is a variation axis of a variable font,
-// with its range of values, in design units.
-type VariationAxis struct {
-	Tag     Tag     // Variation-axis identifier tag, such as 'wght' or 'ital'
-	Minimum float32 // Minimum value of the axis
-	Default float32 // Default value of the axis
-	Maximum float32 // Maximum value of the axis
-}
-
 // VariationAxes returns the variation axes of the font, in the order of
 // its 'fvar' table, which is the order of the coordinates of its faces.
 // It is empty for fonts that are not variable.
+// The returned slice is owned by the font and must not be modified.
 //
 // It can be used to check whether a font has an axis before using
 // [Face.SetVariations], which ignores the axes that the font does not
 // have, such as an 'ital' or 'slnt' axis for an italic style.
-func (f *Font) VariationAxes() []VariationAxis {
-	if len(f.fvar) == 0 {
-		return nil
-	}
-	axes := make([]VariationAxis, len(f.fvar))
-	for i, a := range f.fvar {
-		axes[i] = VariationAxis{Tag: a.Tag, Minimum: a.Minimum, Default: a.Default, Maximum: a.Maximum}
-	}
-	return axes
-}
+func (f *Font) VariationAxes() []tables.VariationAxisRecord { return f.fvar }
 
 // SetVariations applies a list of font-variation settings to a font,
 // defaulting to the values given in the `fvar` table.
