@@ -2,32 +2,33 @@ package fontscan
 
 import "testing"
 
-func TestRuneLRUReplacement(t *testing.T) {
-	l := runeLRU{maxSize: 1}
+func TestQueryCacheCollision(t *testing.T) {
+	var c queryCache[queryKey, int]
+	c.MaxSize = 1
 	first, second := Query{Families: []string{"ab", "c"}}, Query{Families: []string{"a", "bc"}}
-	key := l.KeyFor(first, 0, 'A')
-	if key == l.KeyFor(second, 0, 'A') {
+	key := newQueryKey(first, 0)
+	if key == newQueryKey(second, 0) {
 		t.Fatal("family boundaries omitted from hash")
 	}
-	// Even a genuine hash collision must replace the old list node.
+	// Even a genuine hash collision must replace the old entry.
 	for i := 0; i < 100; i++ {
 		q := first
 		if i%2 != 0 {
 			q = second
 		}
-		l.Put(key, q, nil)
-		if _, ok := l.Get(key, q); !ok {
+		c.Put(key, q, i)
+		if v, ok := c.Get(key, q); !ok || v != i {
 			t.Fatal("replacement was not cached")
 		}
-		if len(l.m) != 1 || l.tail.next.next != l.head {
-			t.Fatal("replaced cache entry retained in list")
+		if c.Len() != 1 {
+			t.Fatal("replaced cache entry retained")
 		}
 	}
-	if _, ok := l.Get(key, first); ok {
+	if _, ok := c.Get(key, first); ok {
 		t.Fatal("hash collision returned the wrong families")
 	}
-	l.Put(l.KeyFor(Query{}, 0, 'B'), Query{}, nil)
-	if _, ok := l.Get(key, second); ok {
+	c.Put(newQueryKey(Query{}, 0), Query{}, 0)
+	if _, ok := c.Get(key, second); ok {
 		t.Fatal("replaced entry was not evicted")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/go-text/typesetting/font"
@@ -67,10 +68,16 @@ type FontMap struct {
 	// or populated with the [UseSystemFonts], [AddFont], and/or [AddFace] method.
 	database  fontSet
 	scriptMap map[language.Script][]int
-	lru       runeLRU
+
+	// lru holds the faces of the most recently resolved runes.
+	lru queryCache[runeKey, *font.Face]
 
 	// built holds whether the candidates are populated.
 	built bool
+	// candidatesCache holds the candidates built for the most recent queries
+	// and scripts, so that switching back to one of them does not build its
+	// candidates again. It is cleared whenever the database changes.
+	candidatesCache queryCache[queryKey, candidates]
 	// systemFontsAdded holds whether [UseSystemFonts] has already appended
 	// the system fonts to the database.
 	systemFontsAdded bool
@@ -100,7 +107,8 @@ func NewFontMap(logger Logger) *FontMap {
 		cribleBuffer: make(familyCrible, 150),
 		scriptMap:    make(map[language.Script][]int),
 	}
-	fm.lru.maxSize = 4096
+	fm.lru.MaxSize = 4096
+	fm.candidatesCache.MaxSize = candidatesCacheSize
 	return fm
 }
 
@@ -109,7 +117,7 @@ func NewFontMap(logger Logger) *FontMap {
 // than the number of unique glyphs they expect to display at one time in order to achieve
 // optimal performance when segmenting text by face rune coverage.
 func (fm *FontMap) SetRuneCacheSize(size int) {
-	fm.lru.maxSize = size
+	fm.lru.MaxSize = size
 }
 
 // UseSystemFonts loads the system fonts and adds them to the font map.
@@ -146,14 +154,15 @@ func (fm *FontMap) addSystemFonts(footprints []Footprint) {
 
 	fm.appendFootprints(footprints...)
 
-	fm.built = false
-
 	fm.lru.Clear()
 }
 
 // appendFootprints adds the provided footprints to the database and maps their script
-// coverage.
+// coverage. As the database changes, the candidates are built again.
 func (fm *FontMap) appendFootprints(footprints ...Footprint) {
+	fm.built = false
+	fm.candidatesCache.Clear()
+
 	startIdx := len(fm.database)
 	fm.database = append(fm.database, footprints...)
 	// Insert entries into scriptMap for each footprint's covered scripts.
@@ -310,8 +319,6 @@ func (fm *FontMap) AddFont(fontFile font.Resource, fileID, familyName string) er
 
 	fm.appendFootprints(addedFonts...)
 
-	fm.built = false
-
 	fm.lru.Clear()
 	return nil
 }
@@ -327,7 +334,6 @@ func (fm *FontMap) AddFace(face *font.Face, location Location, md font.Descripti
 
 	fm.appendFootprints(fp)
 
-	fm.built = false
 	fm.lru.Clear()
 }
 
@@ -395,6 +401,9 @@ func (fm *FontMap) FindSystemFonts(family string) []Location {
 
 // SetQuery set the families and aspect required, influencing subsequent
 // [ResolveFace] calls. See also [SetScript].
+//
+// The font map keeps the candidate fonts of a few recent queries, so that
+// alternating between them, as text mixing font families does, is cheap.
 func (fm *FontMap) SetQuery(query Query) {
 	if len(query.Families) == 0 {
 		query.Families = []string{""}
@@ -426,22 +435,29 @@ type candidates struct {
 	manual []int // manually inserted faces to be tried if the other candidates fail.
 }
 
-// reset slices, setting the capacity of withoutFallback to nbFamilies
-func (cd *candidates) resetWithSize(nbFamilies int) {
-	if cap(cd.withoutFallback) < nbFamilies { // reallocate
-		cd.withoutFallback = make([]int, nbFamilies)
-	}
-
-	cd.withoutFallback = cd.withoutFallback[:0]
-	cd.withFallback = cd.withFallback[:0]
-	cd.manual = cd.manual[:0]
-}
+// candidatesCacheSize is the number of queries and scripts whose
+// candidates a [FontMap] keeps.
+const candidatesCacheSize = 8
 
 func (fm *FontMap) buildCandidates() {
 	if fm.built {
 		return
 	}
-	fm.candidates.resetWithSize(len(fm.query.Families))
+
+	// The candidates of a recent query and script are reused.
+	key := newQueryKey(fm.query, fm.script)
+	cd, ok := fm.candidatesCache.Get(key, fm.query)
+	if !ok {
+		cd = fm.newCandidates()
+		fm.candidatesCache.Put(key, fm.query, cd)
+	}
+	fm.candidates = cd
+	fm.built = true
+}
+
+// newCandidates returns the candidates for the current query and script.
+func (fm *FontMap) newCandidates() candidates {
+	var cd candidates
 
 	// first pass for an exact match
 	{
@@ -456,7 +472,7 @@ func (fm *FontMap) buildCandidates() {
 
 			// with no system fallback, the CSS spec says
 			// that only one font among the candidates must be tried
-			fm.candidates.withoutFallback = append(fm.candidates.withoutFallback, candidates[0])
+			cd.withoutFallback = append(cd.withoutFallback, candidates[0])
 		}
 	}
 
@@ -468,23 +484,16 @@ func (fm *FontMap) buildCandidates() {
 		candidates = fm.database.retainsBestMatches(candidates, fm.query.Aspect)
 
 		// candidates is owned by fm.footprintsBuffer: copy its content
-		S := fm.candidates.withFallback
-		if L := len(candidates); cap(S) < L {
-			S = make([]int, L)
-		} else {
-			S = S[:L]
-		}
-		copy(S, candidates)
-		fm.candidates.withFallback = S
+		cd.withFallback = slices.Clone(candidates)
 	}
 
 	// third pass with user provided fonts
 	{
-		fm.candidates.manual = fm.database.filterUserProvided(fm.candidates.manual)
-		fm.candidates.manual = fm.database.retainsBestMatches(fm.candidates.manual, fm.query.Aspect)
+		cd.manual = fm.database.filterUserProvided(cd.manual)
+		cd.manual = fm.database.retainsBestMatches(cd.manual, fm.query.Aspect)
 	}
 
-	fm.built = true
+	return cd
 }
 
 // returns nil if not candidates supports the rune `r`
@@ -543,7 +552,7 @@ func (fm *FontMap) resolveForLang(candidates []int, lang LangID) *font.Face {
 // This face will be nil only if the underlying font database is empty,
 // or if the file system is broken; otherwise the returned [font.Face] is always valid.
 func (fm *FontMap) ResolveFace(r rune) (face *font.Face) {
-	key := fm.lru.KeyFor(fm.query, fm.script, r)
+	key := runeKey{newQueryKey(fm.query, fm.script), r}
 	face, ok := fm.lru.Get(key, fm.query)
 	if ok {
 		return face
