@@ -222,6 +222,8 @@ func TestWordSegmenter(t *testing.T) {
 			words []string
 		}{
 			{"My name is Cris", []string{"My", "name", "is", "Cris"}},
+			{"日本語", []string{"日", "本", "語"}},
+			{"aカタカナb", []string{"a", "カタカナ", "b"}},
 			{"Je m'appelle Benoit.", []string{"Je", "m'appelle", "Benoit"}},
 			{"Hi : nice ?! suit !", []string{"Hi", "nice", "suit"}},
 		} {

@@ -462,24 +462,16 @@ type Word struct {
 
 type WordIterator struct {
 	attributeIterator
-
-	inWord bool // true if we have seen the start of a word
 }
 
 // Next returns true if there is still a word to process,
 // and advances the iterator; or return false.
 func (gr *WordIterator) Next() bool {
 	for gr.next() {
-		if gr.inWord { // we have reached the end of a word
-			gr.inWord = false
+		// Adjacent segments can both be words, with no separator between them.
+		if ucd.IsWord(gr.src.text[gr.lastBreak]) {
 			return true
 		}
-
-		// do we start a word ? if so, mark it
-		if gr.pos < len(gr.src.text) {
-			gr.inWord = ucd.IsWord(gr.src.text[gr.pos])
-		}
-		// in any case, advance again
 	}
 	return false
 }
@@ -497,10 +489,5 @@ func (gr *WordIterator) Word() Word {
 // WordIterator returns an iterator over the word
 // delimited in [Init].
 func (sg *Segmenter) WordIterator() *WordIterator {
-	// check is we start at a word
-	inWord := false
-	if len(sg.text) != 0 {
-		inWord = ucd.IsWord(sg.text[0])
-	}
-	return &WordIterator{attributeIterator: attributeIterator{src: sg, flag: wordBoundary}, inWord: inWord}
+	return &WordIterator{attributeIterator: attributeIterator{src: sg, flag: wordBoundary}}
 }
