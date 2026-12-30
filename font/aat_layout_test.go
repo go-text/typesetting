@@ -151,6 +151,49 @@ func TestKern2(t *testing.T) {
 	}
 }
 
+func TestKerx2(t *testing.T) {
+	// glyphs 1 and 2, on both sides, with class values relative to the kerning array
+	table := func(kerningStart byte) []byte {
+		return []byte{
+			0, 2, 0, 0, 0, 0, 0, 1, // version, padding, number of subtables
+			0, 0, 0, 56, 0, 0, 0, 2, 0, 0, 0, 0, // length, coverage, format, tuple count
+			0, 0, 0, 4, 0, 0, 0, 28, 0, 0, 0, 38, 0, 0, 0, kerningStart, // row width, left, right, array
+			0, 8, 0, 1, 0, 2, 0, 0, 0, 4, // left: lookup format 8, first glyph, count, rows
+			0, 8, 0, 1, 0, 2, 0, 0, 0, 2, // right: lookup format 8, first glyph, count, columns
+			0, 10, 0xFF, 0xEC, // 10, -20
+			0, 30, 0xFF, 0xD8, // 30, -40
+		}
+	}
+	load := func(kerningStart byte) Kern2 {
+		kerx, _, err := tables.ParseKerx(table(kerningStart), 3)
+		tu.AssertNoErr(t, err)
+		tu.Assert(t, len(kerx.Tables) == 1)
+		data, ok := newKerxSubtable(kerx.Tables[0]).Data.(Kern2)
+		tu.Assert(t, ok)
+		return data
+	}
+
+	data := load(48)
+	for _, exp := range []struct {
+		left, right GID
+		kerning     int16
+	}{
+		{1, 1, 10},
+		{1, 2, -20},
+		{2, 1, 30},
+		{2, 2, -40},
+	} {
+		got := data.KernPair(exp.left, exp.right)
+		tu.AssertC(t, got == exp.kerning, fmt.Sprintf("invalid kerx subtable : for (%d, %d) expected %d, got %d", exp.left, exp.right, exp.kerning, got))
+	}
+
+	// the array starts in the header, or after the end of the subtable
+	for _, invalid := range []byte{0, 11, 57, 255} {
+		got := load(invalid).KernPair(2, 2)
+		tu.AssertC(t, got == 0, fmt.Sprintf("invalid kerning array at %d : got %d", invalid, got))
+	}
+}
+
 func TestKerx6(t *testing.T) {
 	table, err := td.Files.ReadFile("toys/tables/kerx6Exp-VF.bin")
 	tu.AssertNoErr(t, err)

@@ -91,7 +91,7 @@ func newKerxSubtable(table tables.KerxSubtable) (out KernSubtable) {
 	case tables.KerxData1:
 		out.Data = newKern1x(data)
 	case tables.KerxData2:
-		out.Data = Kern2(data)
+		out.Data = newKern2x(data)
 	case tables.KerxData4:
 		out.Data = newKern4(data)
 	case tables.KerxData6:
@@ -220,6 +220,18 @@ func newKern2(k tables.KernData2) Kern2 {
 		KerningStart: tables.Offset32(k.KerningStart),
 		KerningData:  k.KerningData,
 	}
+}
+
+// In 'kern' subtables, the class values include the offset of the kerning array.
+// In 'kerx' subtables, they do not: make the data start at the array instead.
+func newKern2x(k tables.KerxData2) Kern2 {
+	const headerSize = 12 // KerningStart counts the subtable header, KerningData does not
+	start := int(k.KerningStart) - headerSize
+	if start < 0 || start > len(k.KerningData) { // invalid font: no kerning
+		start = len(k.KerningData)
+	}
+	k.KerningStart, k.KerningData = 0, k.KerningData[start:]
+	return Kern2(k)
 }
 
 func (kd Kern2) KernPair(left, right GID) int16 {
