@@ -819,3 +819,24 @@ func TestGvarInvalidSerializedData(t *testing.T) {
 	gv.applyDeltasToPoints(0, []VarCoord{0, 8192}, points)
 	tu.Assert(t, points[0].X == 0)
 }
+
+func TestVariationAxes(t *testing.T) {
+	font := loadFont(t, "common/Commissioner-VF.ttf")
+	exp := []tables.VariationAxisRecord{
+		{Tag: ot.MustNewTag("wght"), Minimum: 100, Default: 100, Maximum: 900},
+		{Tag: ot.MustNewTag("slnt"), Minimum: -12, Default: 0, Maximum: 0},
+		{Tag: ot.MustNewTag("FLAR"), Minimum: 0, Default: 0, Maximum: 100},
+		{Tag: ot.MustNewTag("VOLM"), Minimum: 0, Default: 0, Maximum: 100},
+	}
+	axes := font.VariationAxes()
+	tu.Assert(t, len(axes) == len(exp))
+	for i, axis := range axes {
+		tu.Assert(t, axis.Tag == exp[i].Tag)
+		tu.Assert(t, axis.Minimum == exp[i].Minimum)
+		tu.Assert(t, axis.Default == exp[i].Default)
+		tu.Assert(t, axis.Maximum == exp[i].Maximum)
+	}
+
+	font = loadFont(t, "common/DejaVuSans.ttf")
+	tu.Assert(t, len(font.VariationAxes()) == 0)
+}

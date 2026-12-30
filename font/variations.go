@@ -542,6 +542,16 @@ type Variation struct {
 	Value float32 // In design units
 }
 
+// VariationAxes returns the variation axes of the font, in the order of
+// its 'fvar' table, which is the order of the coordinates of its faces.
+// It is empty for fonts that are not variable.
+// The returned slice is owned by the font and must not be modified.
+//
+// It can be used to check whether a font has an axis before using
+// [Face.SetVariations], which ignores the axes that the font does not
+// have, such as an 'ital' or 'slnt' axis for an italic style.
+func (f *Font) VariationAxes() []tables.VariationAxisRecord { return f.fvar }
+
 // SetVariations applies a list of font-variation settings to a font,
 // defaulting to the values given in the `fvar` table.
 // Note that passing an empty slice will instead remove the coordinates.
