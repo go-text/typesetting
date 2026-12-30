@@ -27,6 +27,14 @@ func ParseScript(script string) (Script, error) {
 // LookupScript looks up the script for a particular character (as defined by
 // Unicode Standard Annex #24), and returns Unknown if not found.
 func LookupScript(r rune) Script {
+	// ASCII letters are Latin and all other ASCII characters are Common.
+	if 0 <= r && r < 128 {
+		if 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' {
+			return Latin
+		}
+		return Common
+	}
+
 	// binary search
 	for i, j := 0, len(ScriptRanges); i < j; {
 		h := i + (j-i)/2

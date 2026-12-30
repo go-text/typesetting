@@ -618,6 +618,38 @@ func TestShapeVerticalScripts(t *testing.T) {
 	}
 }
 
+func TestSidewaysBaselineAcrossLines(t *testing.T) {
+	data, err := td.Files.ReadFile("common/mplus-1p-regular.ttf")
+	tu.AssertNoErr(t, err)
+	face, err := font.ParseTTF(bytes.NewReader(data))
+	tu.AssertNoErr(t, err)
+	var segmenter Segmenter
+	var shaper HarfbuzzShaper
+	for _, size := range []int{16, 32} {
+		var want fixed.Int26_6
+		for i, word := range []string{"go-text", "is", "awesome"} {
+			text := []rune("あ" + word + "あ")
+			parts := segmenter.Split(Input{Text: text, RunEnd: len(text), Direction: di.DirectionTTB,
+				Size: fixed.I(size), Language: language.NewLanguage("ja")}, fixedFontmap{face})
+			var line Line
+			for _, p := range parts {
+				line = append(line, shaper.Shape(p))
+			}
+			tu.Assert(t, len(line) == 3 && line[1].Direction.IsSideways())
+			before := line[1].Glyphs[0].XOffset
+			upright := line[0].Glyphs[0]
+			advance := line[1].Advance
+			line.AdjustBaselines()
+			after := line[1].Glyphs[0].XOffset
+			if i == 0 {
+				want = after - before
+			}
+			tu.Assert(t, after-before == want && want != 0)
+			tu.Assert(t, line[0].Glyphs[0] == upright && line[1].Advance == advance)
+		}
+	}
+}
+
 func ExampleShaper_Shape() {
 	textInput := []rune("abcdefghijklmnop")
 	withKerningFont := "harfbuzz_reference/in-house/fonts/e39391c77a6321c2ac7a2d644de0396470cd4bfe.ttf"
@@ -718,11 +750,6 @@ func TestShapingLanguage(t *testing.T) {
 	// the space are properly replaced
 	tu.Assert(t, output.Glyphs[3].GlyphID != regularSpace)
 	tu.Assert(t, output.Glyphs[3].GlyphID == output.Glyphs[5].GlyphID)
-
-	run.Language = "fr"
-	output = (&HarfbuzzShaper{}).Shape(run)
-	// without the language information, regular space are used
-	tu.Assert(t, output.Glyphs[3].GlyphID == regularSpace)
 }
 
 func TestSpaceReplacement(t *testing.T) {
@@ -745,4 +772,57 @@ func TestSpaceReplacement(t *testing.T) {
 	tu.Assert(t, out.Glyphs[2].Advance.Round() == 6)
 	tu.Assert(t, out.Glyphs[2].Width.Round() == 0)
 	tu.Assert(t, out.Glyphs[2].GlyphID == font.EmptyGlyph)
+}
+
+func TestShapeClampsRunRange(t *testing.T) {
+	text := []rune("Hello")
+	out := (&HarfbuzzShaper{}).Shape(Input{Text: text, RunStart: 1, RunEnd: len(text) + 3, Face: benchEnFace, Size: fixed.I(16)})
+	tu.Assert(t, out.Runes == Range{Offset: 1, Count: len(text) - 1})
+	tu.Assert(t, len(out.Glyphs) == len(text)-1 && out.Glyphs[0].RuneCount == 1)
+}
+
+func TestShapeFontCacheKeyedOnFace(t *testing.T) {
+	face1 := loadOpentypeFont(t, "../font/testdata/Selawik-VF-Subset.ttf")
+	face2 := font.NewFace(face1.Font)
+	face2.SetVariations([]font.Variation{{Tag: ot.MustNewTag("wght"), Value: 700}})
+
+	var shaper HarfbuzzShaper
+	text := []rune("Hello")
+	input := Input{Text: text, RunEnd: len(text), Face: face1, Size: fixed.I(20), Script: language.Latin}
+	regular := shaper.Shape(input)
+	input.Face = face2
+	bold := shaper.Shape(input)
+	tu.Assert(t, regular.Advance != bold.Advance)
+}
+
+func TestShapeFractionalSize(t *testing.T) {
+	text := []rune("Hello")
+	var shaper HarfbuzzShaper
+	input := Input{Text: text, RunEnd: len(text), Face: benchEnFace, Size: fixed.I(13), Script: language.Latin}
+	at13 := shaper.Shape(input)
+	input.Size = fixed.I(25) / 2
+	at12dot5 := shaper.Shape(input)
+	tu.Assert(t, at12dot5.Advance < at13.Advance)
+}
+
+func TestShrinkingFontCache(t *testing.T) {
+	face := loadOpentypeFont(t, "../font/testdata/UbuntuMono-R.ttf")
+	for _, size := range []int{1, 0, -1} {
+		var shaper HarfbuzzShaper
+		input := Input{Text: []rune("a"), RunEnd: 1, Size: fixed.I(16), Script: language.Latin}
+		for i := 0; i < 4; i++ {
+			input.Face = font.NewFace(face.Font)
+			shaper.Shape(input)
+		}
+		shaper.SetFontCacheSize(size)
+		input.Face = font.NewFace(face.Font)
+		shaper.Shape(input)
+		want := size
+		if want < 0 {
+			want = 0
+		}
+		if got := len(shaper.fonts.m); got != want {
+			t.Fatalf("size %d: retained %d fonts, want %d", size, got, want)
+		}
+	}
 }

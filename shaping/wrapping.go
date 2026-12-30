@@ -2,16 +2,25 @@ package shaping
 
 import (
 	"math"
-	"sort"
+	"slices"
 
 	"github.com/go-text/typesetting/bidi"
 	"github.com/go-text/typesetting/di"
+	ucd "github.com/go-text/typesetting/internal/unicodedata"
 	"github.com/go-text/typesetting/segmenter"
 	"golang.org/x/image/math/fixed"
 )
 
 // glyphIndex is the index in a Glyph slice
 type glyphIndex = int
+
+// advanceWidth converts a signed advance into the space it occupies on a line.
+func advanceWidth(advance fixed.Int26_6) fixed.Int26_6 {
+	if advance < 0 {
+		return -advance
+	}
+	return advance
+}
 
 // mapRunesToClusterIndices
 // returns a slice that maps rune indicies in the text to the index of the
@@ -21,141 +30,6 @@ type glyphIndex = int
 // mapping, subtract run.Runes.Offset first. If the provided buf is large enough to
 // hold the return value, it will be used instead of allocating a new slice.
 func mapRunesToClusterIndices(dir di.Direction, runes Range, glyphs []Glyph, buf []glyphIndex) []glyphIndex {
-	if runes.Count <= 0 {
-		return nil
-	}
-	var mapping []glyphIndex
-	if cap(buf) >= runes.Count {
-		mapping = buf[:runes.Count]
-	} else {
-		mapping = make([]glyphIndex, runes.Count)
-	}
-	glyphCursor := 0
-	rtl := dir.Progression() == di.TowardTopLeft
-	if rtl {
-		glyphCursor = len(glyphs) - 1
-	}
-	// off tracks the offset position of the glyphs from the first rune of the
-	// shaped text. This must be subtracted from all cluster indicies in order to
-	// normalize them into the range [0,runes.Count).
-	off := runes.Offset
-	for i := 0; i < runes.Count; i++ {
-		for glyphCursor >= 0 && glyphCursor < len(glyphs) &&
-			((rtl && glyphs[glyphCursor].ClusterIndex-off <= i) ||
-				(!rtl && glyphs[glyphCursor].ClusterIndex-off < i)) {
-			if rtl {
-				glyphCursor--
-			} else {
-				glyphCursor++
-			}
-		}
-		if rtl {
-			glyphCursor++
-		} else if (glyphCursor >= 0 && glyphCursor < len(glyphs) &&
-			glyphs[glyphCursor].ClusterIndex-off > i) ||
-			(glyphCursor == len(glyphs) && len(glyphs) > 1) {
-			glyphCursor--
-			targetClusterIndex := glyphs[glyphCursor].ClusterIndex - off
-			for glyphCursor-1 >= 0 && glyphs[glyphCursor-1].ClusterIndex-off == targetClusterIndex {
-				glyphCursor--
-			}
-		}
-		if glyphCursor < 0 {
-			glyphCursor = 0
-		} else if glyphCursor >= len(glyphs) {
-			glyphCursor = len(glyphs) - 1
-		}
-		mapping[i] = glyphCursor
-	}
-	return mapping
-}
-
-// mapRuneToClusterIndex finds the lowest-index glyph for the glyph cluster contiaining the rune
-// at runeIdx in the source text. It uses a binary search of the glyphs in order to achieve this.
-// It is equivalent to using mapRunesToClusterIndices on only a single rune index, and is thus
-// more efficient for single lookups while being less efficient for runs which require many
-// lookups anyway.
-func mapRuneToClusterIndex(dir di.Direction, runes Range, glyphs []Glyph, runeIdx int) glyphIndex {
-	var index int
-	rtl := dir.Progression() == di.TowardTopLeft
-	if !rtl {
-		index = sort.Search(len(glyphs), func(index int) bool {
-			return glyphs[index].ClusterIndex-runes.Offset > runeIdx
-		})
-	} else {
-		index = sort.Search(len(glyphs), func(index int) bool {
-			return glyphs[index].ClusterIndex-runes.Offset < runeIdx
-		})
-	}
-	if index < 1 {
-		return 0
-	}
-	cluster := glyphs[index-1].ClusterIndex
-	if rtl && cluster-runes.Offset > runeIdx {
-		return index
-	}
-	for index-1 >= 0 && glyphs[index-1].ClusterIndex == cluster {
-		index--
-	}
-	return index
-}
-
-func mapRunesToClusterIndices2(dir di.Direction, runes Range, glyphs []Glyph, buf []glyphIndex) []glyphIndex {
-	if runes.Count <= 0 {
-		return nil
-	}
-	var mapping []glyphIndex
-	if cap(buf) >= runes.Count {
-		mapping = buf[:runes.Count]
-	} else {
-		mapping = make([]glyphIndex, runes.Count)
-	}
-
-	rtl := dir.Progression() == di.TowardTopLeft
-	if rtl {
-		for gIdx := len(glyphs) - 1; gIdx >= 0; gIdx-- {
-			cluster := glyphs[gIdx].ClusterIndex
-			clusterEnd := gIdx
-			for gIdx-1 >= 0 && glyphs[gIdx-1].ClusterIndex == cluster {
-				gIdx--
-				clusterEnd = gIdx
-			}
-			var nextCluster int
-			if gIdx-1 >= 0 {
-				nextCluster = glyphs[gIdx-1].ClusterIndex
-			} else {
-				nextCluster = runes.Count + runes.Offset
-			}
-			runesInCluster := nextCluster - cluster
-			clusterOffset := cluster - runes.Offset
-			for i := clusterOffset; i <= runesInCluster+clusterOffset && i < len(mapping); i++ {
-				mapping[i] = clusterEnd
-			}
-		}
-	} else {
-		for gIdx := 0; gIdx < len(glyphs); gIdx++ {
-			cluster := glyphs[gIdx].ClusterIndex
-			clusterStart := gIdx
-			for gIdx+1 < len(glyphs) && glyphs[gIdx+1].ClusterIndex == cluster {
-				gIdx++
-			}
-			var nextCluster int
-			if gIdx+1 < len(glyphs) {
-				nextCluster = glyphs[gIdx+1].ClusterIndex
-			} else {
-				nextCluster = runes.Count + runes.Offset
-			}
-			runesInCluster := nextCluster - cluster
-			clusterOffset := cluster - runes.Offset
-			for i := clusterOffset; i <= runesInCluster+clusterOffset && i < len(mapping); i++ {
-				mapping[i] = clusterStart
-			}
-		}
-	}
-	return mapping
-}
-
-func mapRunesToClusterIndices3(dir di.Direction, runes Range, glyphs []Glyph, buf []glyphIndex) []glyphIndex {
 	if runes.Count <= 0 {
 		return nil
 	}
@@ -303,13 +177,13 @@ type breaker struct {
 	isUnusedGrapheme    bool
 }
 
-// newBreaker returns a breaker initialized to break the provided text.
-func newBreaker(seg *segmenter.Segmenter, text []rune) *breaker {
-	seg.Init(text)
+// newBreaker returns a breaker for the text seg has been initialized with.
+// It does not modify seg.
+func newBreaker(seg *segmenter.Segmenter) *breaker {
 	br := &breaker{
 		wordSegmenter:     seg.LineIterator(),
 		graphemeSegmenter: seg.GraphemeIterator(),
-		totalRunes:        len(text),
+		totalRunes:        seg.Len(),
 	}
 	return br
 }
@@ -512,7 +386,7 @@ type runMapper struct {
 // current mapping value is already correct.
 func (r *runMapper) mapRun(runIdx int, run Output) {
 	if r.runIdx != runIdx || !r.valid {
-		r.mapping = mapRunesToClusterIndices3(run.Direction, run.Runes, run.Glyphs, r.mapping)
+		r.mapping = mapRunesToClusterIndices(run.Direction, run.Runes, run.Glyphs, r.mapping)
 		r.runIdx = runIdx
 		r.valid = true
 	}
@@ -680,7 +554,7 @@ func (w *wrapBuffer) candidateLen() int { return len(w.alt) }
 // candidateAppend adds the given run to the current line wrapping candidate.
 func (w *wrapBuffer) candidateAppend(run Output) {
 	w.alt = append(w.alt, run)
-	w.altAdvance = w.altAdvance + run.Advance
+	w.altAdvance += advanceWidth(run.Advance)
 }
 
 // candidateSave captures the current state of the line candidate, enabling it to
@@ -701,6 +575,27 @@ func (w *wrapBuffer) candidateRestore() {
 
 func (w *wrapBuffer) candidateAdvance() fixed.Int26_6 {
 	return w.altAdvance
+}
+
+// runsShareDirection reports whether every run in runs has the provided
+// direction. An empty slice trivially matches.
+func runsShareDirection(runs []Output, dir di.Direction) bool {
+	for _, run := range runs {
+		if run.Direction != dir {
+			return false
+		}
+	}
+	return true
+}
+
+// directionForRuns chooses the direction to use when evaluating the advance of a run during wrapping.
+// Usually we use the paragraph direction, but when all of the runs on the line flow the same direction, we should instead use their direction.
+// This properly ensures that trailing whitespace does not contribute to the width of such lines.
+func directionForRuns(runs []Output, candidateDir, paragraphDir di.Direction) di.Direction {
+	if runsShareDirection(runs, candidateDir) {
+		return candidateDir
+	}
+	return paragraphDir
 }
 
 // markCandidateBest marks that the current line wrapping candidate is the best
@@ -738,11 +633,13 @@ func (w *wrapBuffer) finalizeBest() []Output {
 // LineWrapper holds reusable state for a line wrapping operation. Reusing
 // LineWrappers for multiple paragraphs should improve performance.
 type LineWrapper struct {
+	text []rune // source text for whitespace classification
 	// config holds the current line wrapping settings.
 	config WrapConfig
 	// truncating tracks whether the wrapper should be performing truncation.
 	truncating bool
-	// seg is an internal storage used to initiate the breaker iterator.
+	// seg is an internal storage used to initiate the breaker iterator,
+	// when the caller does not provide its own segmenter.
 	seg segmenter.Segmenter
 
 	// breaker provides line-breaking candidates.
@@ -765,10 +662,31 @@ type LineWrapper struct {
 // Prepare initializes the LineWrapper for the given paragraph and shaped text.
 // It must be called prior to invoking WrapNextLine. Prepare invalidates any
 // lines previously returned by this wrapper.
+//
+// Wrapping modifies the Glyphs of the runs, see [*LineWrapper.WrapParagraph].
 func (l *LineWrapper) Prepare(config WrapConfig, paragraph []rune, runs RunIterator) {
+	l.seg.Init(paragraph)
+	l.PrepareSegmented(config, &l.seg, runs)
+}
+
+// PrepareSegmented is the same as [LineWrapper.Prepare], but takes the paragraph
+// as a [segmenter.Segmenter] already initialized with it, instead of computing
+// its break opportunities again. A caller that wraps the same paragraph several
+// times, for instance to different widths, can initialize a segmenter once and
+// reuse it for every wrapping.
+//
+// The wrapper only reads seg, which must not be initialized again
+// while the lines of this paragraph are being wrapped, that is
+// until the next call to [LineWrapper.Prepare], [LineWrapper.PrepareSegmented]
+// or [LineWrapper.WrapParagraph].
+//
+// Only the segmenter can be reused. Wrapping modifies the Glyphs of the runs,
+// so each wrapping needs freshly shaped or copied runs, see [*LineWrapper.WrapParagraph].
+func (l *LineWrapper) PrepareSegmented(config WrapConfig, seg *segmenter.Segmenter, runs RunIterator) {
+	l.text = seg.Text()
 	l.config = config
 	l.truncating = l.config.TruncateAfterLines > 0
-	l.breaker = newBreaker(&l.seg, paragraph)
+	l.breaker = newBreaker(seg)
 	l.glyphRuns = runs
 	l.lineStartRune = 0
 	l.more = true
@@ -782,6 +700,12 @@ func (l *LineWrapper) Prepare(config WrapConfig, paragraph []rune, runs RunItera
 // that many lines. The truncated return value is the count of runes truncated from
 // the end of the text. The returned lines are only valid until the next call to
 // [*LineWrapper.WrapParagraph] or [*LineWrapper.Prepare].
+//
+// Wrapping modifies the Glyphs of the runs. It zeroes the advance of trailing
+// whitespace and removes the letter spacing at the start of each line, so
+// wrapping the same runs again gives wrong advances. To wrap the text again,
+// shape it again or copy each run's Glyphs. A copy of the []Output alone still
+// shares the Glyphs.
 //
 // See [(*LineWrapper).WrapNextLine] for a description of how [WrapConfig]'s truncation
 // features impact the wrapped text output. This method returns the quantity of runes
@@ -798,6 +722,7 @@ func (l *LineWrapper) WrapParagraph(config WrapConfig, maxWidth int, paragraph [
 
 // WrapParagraphF is the same as [WrapParagraph], but accepts a non integer [maxWidth].
 func (l *LineWrapper) WrapParagraphF(config WrapConfig, maxWidth fixed.Int26_6, paragraph []rune, runs RunIterator) (_ []Line, truncated int) {
+	l.text = paragraph
 	l.scratch.reset()
 	// Check whether we can skip line wrapping altogether for the simple single-run-that-fits case.
 	if !(config.TextContinues && config.TruncateAfterLines == 1) {
@@ -805,7 +730,8 @@ func (l *LineWrapper) WrapParagraphF(config WrapConfig, maxWidth fixed.Int26_6, 
 		// We can only skip wrapping if the text doesn't contain any forced line
 		// breaks that need to be evaluated by the real algorithm, so we need to
 		// quickly scan it for that.
-		l.breaker = newBreaker(&l.seg, paragraph)
+		l.seg.Init(paragraph)
+		l.breaker = newBreaker(&l.seg)
 		hasMandatoryBreak := false
 		for {
 			option, ok := l.breaker.nextWordBreak()
@@ -820,16 +746,24 @@ func (l *LineWrapper) WrapParagraphF(config WrapConfig, maxWidth fixed.Int26_6, 
 		if !hasMandatoryBreak {
 			_, firstRun, hasFirst := runs.Next()
 			_, _, hasSecond := runs.Peek()
-			if hasFirst && !hasSecond {
-				if firstRun.Advance <= maxWidth {
-					return l.scratch.singleRunParagraph(firstRun), 0
+			if hasFirst && !hasSecond && firstRun.Runes == (Range{Count: len(paragraph)}) {
+				if advanceWidth(firstRun.Advance) <= maxWidth {
+					lines := l.scratch.singleRunParagraph(firstRun)
+					l.config = config
+					l.truncating = false
+					processed, _ := l.postProcessLine(lines[0], true)
+					lines[0] = processed.Line
+					return lines, 0
 				}
 			}
 		}
 		runs.Restore()
+		// The break opportunities found above are used again for wrapping.
+		l.PrepareSegmented(config, &l.seg, runs)
+	} else {
+		l.Prepare(config, paragraph, runs)
 	}
 
-	l.Prepare(config, paragraph, runs)
 	var (
 		line WrappedLine
 		done bool
@@ -955,14 +889,87 @@ func computeBidiOrdering(finalLine Line) {
 	}
 }
 
+// isBidiWhitespace includes the formatting controls covered by UAX #9 L1.
+func isBidiWhitespace(r rune) bool {
+	class, _ := ucd.LookupBidiClass(r)
+	return class&(ucd.BD_LRE|ucd.BD_RLE|ucd.BD_LRO|ucd.BD_RLO|ucd.BD_PDF|ucd.BD_LRI|ucd.BD_RLI|ucd.BD_FSI|ucd.BD_PDI|ucd.BD_BN|ucd.BD_WS|ucd.BD_B|ucd.BD_S) != 0
+}
+
+// resetTrailingBidiWhitespace applies UAX #9 L1 at a wrapped line boundary.
+// Paragraph segmentation already handles separators and paragraph boundaries.
+func (l *LineWrapper) resetTrailingBidiWhitespace(line Line) Line {
+	if len(line) == 0 {
+		return line
+	}
+	last := line[len(line)-1].Runes
+	end := last.Offset + last.Count
+	start := line[0].Runes.Offset
+	if start < 0 || end > len(l.text) || end <= start {
+		return line
+	}
+	trailing := end
+	for trailing > start {
+		if !isBidiWhitespace(l.text[trailing-1]) {
+			break
+		}
+		trailing--
+	}
+	var base bidi.Level
+	if l.config.Direction.Progression() == di.TowardTopLeft {
+		base = 1
+	}
+	for i := len(line) - 1; i >= 0; i-- {
+		run := line[i]
+		runEnd := run.Runes.Offset + run.Runes.Count
+		if runEnd <= trailing {
+			break
+		}
+		// A zero level also marks runs built by hand. Their Direction still
+		// decides their order.
+		if run.Level == 0 || run.Level == base {
+			continue
+		}
+		if run.Runes.Offset < trailing {
+			mapping := mapRunesToClusterIndices(run.Direction, run.Runes, run.Glyphs, nil)
+			// Keep a cluster containing non-whitespace intact.
+			boundary := trailing
+			for boundary < runEnd && !(breakOption{breakAtRune: boundary - 1}).isValid(mapping, run) {
+				boundary++
+			}
+			if boundary == runEnd {
+				continue
+			}
+			prefix := cutRun(run, mapping, run.Runes.Offset, boundary-1, false)
+			run = cutRun(run, mapping, boundary, runEnd-1, false)
+			// Splitting must not overwrite adjacent lines in the wrapper's buffer.
+			split := make(Line, len(line)+1)
+			copy(split, line[:i])
+			split[i] = prefix
+			copy(split[i+2:], line[i+1:])
+			line = split
+			// split[i+1] is left empty here, the line[i] = run below fills it in.
+			i++
+		}
+		if run.Direction.Progression() != l.config.Direction.Progression() {
+			slices.Reverse(run.Glyphs)
+			run.Direction.SetProgression(l.config.Direction.Progression())
+		}
+		run.Level = base
+		line[i] = run
+	}
+	return line
+}
+
 func (l *LineWrapper) postProcessLine(finalLine Line, done bool) (WrappedLine, bool) {
 	var trimmed fixed.Int26_6
 	if len(finalLine) > 0 {
+		finalLine = l.resetTrailingBidiWhitespace(finalLine)
 		computeBidiOrdering(finalLine)
 		if !l.config.DisableTrailingWhitespaceTrim {
+			endDir := directionForRuns(finalLine, finalLine[0].Direction, l.config.Direction)
 			// Here we find the last visual run in the line.
 			goalIdx := len(finalLine) - 1
-			if l.config.Direction.Progression() == di.TowardTopLeft {
+			if endDir.Progression() == di.TowardTopLeft {
 				goalIdx = 0
 			}
 			for logicalIdx, run := range finalLine {
@@ -977,22 +984,19 @@ func (l *LineWrapper) postProcessLine(finalLine Line, done bool) (WrappedLine, b
 			// zeroes its advance if it is whitespace.
 			if L := len(finalVisualRun.Glyphs); L > 0 {
 				var finalVisualGlyph *Glyph
-				if l.config.Direction.Progression() == di.FromTopLeft {
+				if endDir.Progression() == di.FromTopLeft {
 					finalVisualGlyph = &finalVisualRun.Glyphs[L-1]
 				} else {
 					finalVisualGlyph = &finalVisualRun.Glyphs[0]
 				}
 
-				if finalVisualRun.Direction.IsVertical() {
-					if finalVisualGlyph.Height == 0 {
+				if finalVisualRun.isWhitespace(*finalVisualGlyph, l.text) {
+					if finalVisualRun.Direction.IsVertical() {
 						finalVisualGlyph.YAdvance = 0
-						finalVisualGlyph.Advance = 0
-					}
-				} else { // horizontal
-					if finalVisualGlyph.Width == 0 {
+					} else {
 						finalVisualGlyph.XAdvance = 0
-						finalVisualGlyph.Advance = 0
 					}
+					finalVisualGlyph.Advance = 0
 				}
 				beforeTrim := finalVisualRun.Advance
 				finalVisualRun.RecomputeAdvance()
@@ -1083,7 +1087,7 @@ func (l *LineWrapper) WrapNextLineF(maxWidth fixed.Int26_6) (out WrappedLine, do
 	config := lineConfig{
 		truncating:        l.config.TruncateAfterLines == 1,
 		maxWidth:          maxWidth,
-		truncatedMaxWidth: maxWidth - l.config.Truncator.Advance,
+		truncatedMaxWidth: maxWidth - advanceWidth(l.config.Truncator.Advance),
 	}
 	done = l.wrapNextLine(config)
 	finalLine := l.scratch.finalizeBest()
@@ -1155,6 +1159,8 @@ func (l *LineWrapper) wrapNextLine(config lineConfig) (done bool) {
 				return false
 			}
 			// Fall through to try grapheme breaking.
+		case runsExhausted:
+			return true
 		}
 		// Ensure that the grapheme breaking has access to
 		// all runs we already tried in the iterator.
@@ -1202,6 +1208,8 @@ func (l *LineWrapper) wrapNextLine(config lineConfig) (done bool) {
 				l.scratch.markCandidateBest(candidateRun)
 				l.breaker.markWordOptionUnused()
 				return false
+			case runsExhausted:
+				return true
 			}
 		}
 		return false
@@ -1231,6 +1239,8 @@ const (
 	// the run that cannot fit, but it will not be committed as the best option. The choice of how to handle
 	// this is left to higher-level logic.
 	cannotFit
+	// runsExhausted indicates that no shaped text remains for this line.
+	runsExhausted
 )
 
 // processBreakOption evaluates whether the provided breakOption can fit onto the current line wrapping line.
@@ -1243,15 +1253,33 @@ func (l *LineWrapper) processBreakOption(option breakOption, config lineConfig) 
 	// Fill candidate line with runs until the run containing the break option.
 	l.fillUntil(l.glyphRuns, option)
 
-	currRunIndex, run, _ := l.glyphRuns.Peek()
-	l.mapper.mapRun(currRunIndex, run)
-	if !option.isValid(l.mapper.mapping, run) {
-		// Reject invalid line break candidate and acquire a new one.
-		return breakInvalid, Output{}
+	currRunIndex, run, ok := l.glyphRuns.Peek()
+	var candidateRun Output
+	if !ok {
+		if l.scratch.candidateLen() == 0 {
+			return runsExhausted, Output{}
+		}
+		// Evaluate the final available run with the usual width and truncation
+		// rules, even when the paragraph continues beyond the shaped text.
+		last := len(l.scratch.alt) - 1
+		candidateRun = l.scratch.alt[last]
+		l.scratch.alt = l.scratch.alt[:last]
+		l.scratch.altAdvance -= advanceWidth(candidateRun.Advance)
+	} else {
+		if option.breakAtRune < run.Runes.Offset {
+			return breakInvalid, Output{}
+		}
+		l.mapper.mapRun(currRunIndex, run)
+		if !option.isValid(l.mapper.mapping, run) {
+			// Reject invalid line break candidate and acquire a new one.
+			return breakInvalid, Output{}
+		}
+		isFirstInLine := l.scratch.candidateLen() == 0
+		candidateRun = cutRun(run, l.mapper.mapping, l.lineStartRune, option.breakAtRune, isFirstInLine)
 	}
-	isFirstInLine := l.scratch.candidateLen() == 0
-	candidateRun := cutRun(run, l.mapper.mapping, l.lineStartRune, option.breakAtRune, isFirstInLine)
-	candidateLineWidth := candidateRun.advanceSpaceAware(l.config.Direction) + l.scratch.candidateAdvance()
+
+	endDir := directionForRuns(l.scratch.alt, candidateRun.Direction, l.config.Direction)
+	candidateLineWidth := advanceWidth(candidateRun.advanceSpaceAware(endDir, l.text)) + l.scratch.candidateAdvance()
 	if candidateLineWidth > config.maxWidth {
 		// The run doesn't fit on the line.
 		if !l.scratch.hasBest() {
@@ -1269,6 +1297,8 @@ func (l *LineWrapper) processBreakOption(option breakOption, config lineConfig) 
 		}
 		// We must truncate the line in order to show it.
 		return truncated, candidateRun
+	} else if !ok {
+		return endLine, candidateRun
 	} else {
 		// The run does fit on the line. Commit this line as the best known
 		// line, but keep lineCandidate unmodified so that later break

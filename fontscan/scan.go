@@ -179,6 +179,21 @@ func (sfi systemFontsIndex) flatten() fontSet {
 	return out
 }
 
+// sameFiles returns true if both indexes list the same files, in the same
+// order and with the same modification times, so that they have the same
+// footprints.
+func (sfi systemFontsIndex) sameFiles(other systemFontsIndex) bool {
+	if len(sfi) != len(other) {
+		return false
+	}
+	for i, file := range sfi {
+		if file.path != other[i].path || file.modTime != other[i].modTime {
+			return false
+		}
+	}
+	return true
+}
+
 // assertValid makes sur at least one face is valid
 func (sfi systemFontsIndex) assertValid() error {
 	for _, file := range sfi {

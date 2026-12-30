@@ -182,20 +182,6 @@ func TestMapRunesToClusterIndices(t *testing.T) {
 			if !reflect.DeepEqual(tc.expected, mapping) {
 				t.Errorf("expected %v, got %v", tc.expected, mapping)
 			}
-			mapping = mapRunesToClusterIndices2(tc.dir, tc.runes, tc.glyphs, nil)
-			if !reflect.DeepEqual(tc.expected, mapping) {
-				t.Errorf("expected %v, got %v", tc.expected, mapping)
-			}
-			mapping = mapRunesToClusterIndices3(tc.dir, tc.runes, tc.glyphs, nil)
-			if !reflect.DeepEqual(tc.expected, mapping) {
-				t.Errorf("expected %v, got %v", tc.expected, mapping)
-			}
-			for runeIdx, glyphIdx := range tc.expected {
-				g := mapRuneToClusterIndex(tc.dir, tc.runes, tc.glyphs, runeIdx)
-				if g != glyphIdx {
-					t.Errorf("map single, expected rune %d to yield %d, got %d", runeIdx, glyphIdx, g)
-				}
-			}
 		})
 	}
 }
@@ -1596,7 +1582,9 @@ func checkOptions(t *testing.T, runes []rune, options []breakOption) bool {
 
 func TestRawBreakOptions(t *testing.T) {
 	if err := quick.Check(func(runes []rune) bool {
-		breaker := newBreaker(&segmenter.Segmenter{}, runes)
+		var seg segmenter.Segmenter
+		seg.Init(runes)
+		breaker := newBreaker(&seg)
 		var wordOptions []breakOption
 		for b, ok := breaker.nextWordRaw(); ok; b, ok = breaker.nextWordRaw() {
 			wordOptions = append(wordOptions, b)
@@ -2282,34 +2270,27 @@ func TestGraphemeBreakingRegression(t *testing.T) {
 }
 
 func BenchmarkMapping(b *testing.B) {
-	type wrapfunc func(di.Direction, Range, []Glyph, []glyphIndex) []glyphIndex
 	for _, langInfo := range benchLangs {
 		for _, size := range []int{10, 100, 1000} {
-			for impl, f := range map[string]wrapfunc{
-				//"v1": mapRunesToClusterIndices,
-				//"v2": mapRunesToClusterIndices2,
-				"v3": mapRunesToClusterIndices3,
-			} {
-				b.Run(fmt.Sprintf("%drunes-%s-%s", size, langInfo.name, impl), func(b *testing.B) {
-					var shaper HarfbuzzShaper
-					out := shaper.Shape(Input{
-						Text:      langInfo.text[:size],
-						RunStart:  0,
-						RunEnd:    size,
-						Direction: langInfo.dir,
-						Face:      langInfo.face,
-						Size:      16 * 72,
-						Script:    langInfo.script,
-						Language:  langInfo.lang,
-					})
-					var m []glyphIndex
-					b.ResetTimer()
-					for i := 0; i < b.N; i++ {
-						m = f(out.Direction, out.Runes, out.Glyphs, m)
-					}
-					_ = m
+			b.Run(fmt.Sprintf("%drunes-%s", size, langInfo.name), func(b *testing.B) {
+				var shaper HarfbuzzShaper
+				out := shaper.Shape(Input{
+					Text:      langInfo.text[:size],
+					RunStart:  0,
+					RunEnd:    size,
+					Direction: langInfo.dir,
+					Face:      langInfo.face,
+					Size:      16 * 72,
+					Script:    langInfo.script,
+					Language:  langInfo.lang,
 				})
-			}
+				var m []glyphIndex
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					m = mapRunesToClusterIndices(out.Direction, out.Runes, out.Glyphs, m)
+				}
+				_ = m
+			})
 		}
 	}
 }
@@ -2381,7 +2362,7 @@ var benchSizes = []benchSizeConfig{
 // cutRunInto divides the run into [parts] of same size (with the last part absorbing any remainder).
 func cutRunInto(run Output, parts int) []Output {
 	var outs []Output
-	mapping := mapRunesToClusterIndices3(run.Direction, run.Runes, run.Glyphs, nil)
+	mapping := mapRunesToClusterIndices(run.Direction, run.Runes, run.Glyphs, nil)
 	runesPerPart := run.Runes.Count / parts
 	partStart := 0
 	for i := 0; i < parts-1; i++ {
@@ -3262,7 +3243,7 @@ func TestTrailingSpace(t *testing.T) {
 	run := (&HarfbuzzShaper{}).Shape(Input{
 		Text:   text,
 		Face:   face,
-		Size:   72,
+		Size:   fixed.I(2), // 1 px advance
 		RunEnd: len(text),
 	})
 	tu.Assert(t, run.Glyphs[0].XAdvance == fixed.I(1))
@@ -3562,7 +3543,7 @@ func TestRequiredBreaks(t *testing.T) {
 	run := (&HarfbuzzShaper{}).Shape(Input{
 		Text:   text,
 		Face:   face,
-		Size:   72,
+		Size:   fixed.I(2), // 1 px advance
 		RunEnd: len(text),
 	})
 	tu.Assert(t, run.Glyphs[0].XAdvance == fixed.I(1))
@@ -3593,7 +3574,7 @@ func TestTrimmedTrailingWhitespace(t *testing.T) {
 	run := (&HarfbuzzShaper{}).Shape(Input{
 		Text:   text,
 		Face:   face,
-		Size:   72,
+		Size:   fixed.I(2), // 1 px advance
 		RunEnd: len(text),
 	})
 	tu.Assert(t, run.Glyphs[0].XAdvance == fixed.I(1) && run.Glyphs[3].XAdvance == fixed.I(1))
@@ -3620,7 +3601,7 @@ func TestMaxWidthRouding(t *testing.T) {
 	run := (&HarfbuzzShaper{}).Shape(Input{
 		Text:   text,
 		Face:   face,
-		Size:   36,
+		Size:   fixed.I(1), // half px advance
 		RunEnd: len(text),
 	})
 	tu.Assert(t, run.Glyphs[0].XAdvance == fixed.I(1)/2)
@@ -3693,4 +3674,493 @@ func TestComputeBidiOrderingLevels(t *testing.T) {
 			}
 		}
 	}
+}
+
+// the single run fast path must post-process the line like the general path
+func TestWrapParagraphSingleRunTrimsTrailingSpace(t *testing.T) {
+	text := []rune("The quick ")
+	// wrapping modifies the runs, so each wrap gets freshly shaped ones
+	shape := func() Output {
+		return (&HarfbuzzShaper{}).Shape(Input{Text: text, RunEnd: len(text), Face: benchEnFace, Size: fixed.I(16)})
+	}
+	run := shape()
+
+	var w, w2 LineWrapper
+	lines, _ := w.WrapParagraph(WrapConfig{}, 10000, text, NewSliceIterator([]Output{shape()}))
+	w2.Prepare(WrapConfig{}, text, NewSliceIterator([]Output{shape()}))
+	line, _ := w2.WrapNextLine(10000)
+	tu.Assert(t, len(lines) == 1 && lines[0][0].Advance == line.Line[0].Advance)
+	tu.Assert(t, lines[0][0].Advance == run.Advance-line.TrimmedTrailingWhitespace)
+	tu.Assert(t, line.TrimmedTrailingWhitespace > 0)
+}
+
+// runs not covering the paragraph must not panic
+func TestWrapRunsShorterThanParagraph(t *testing.T) {
+	text := []rune("ab cd")
+	run := (&HarfbuzzShaper{}).Shape(Input{Text: text, RunEnd: 2, Face: benchEnFace, Size: fixed.I(16)})
+	lines, _ := (&LineWrapper{}).WrapParagraph(WrapConfig{}, 5, text, NewSliceIterator([]Output{run}))
+	tu.Assert(t, len(lines) == 2 && lines[0][0].Runes == Range{Count: 1})
+	tu.Assert(t, lines[1][0].Runes == Range{Offset: 1, Count: 1})
+}
+
+func TestWrapShortRunsRespectWidth(t *testing.T) {
+	text := []rune("abcd ef")
+	run := (&HarfbuzzShaper{}).Shape(Input{Text: text, RunEnd: 4, Face: benchEnFace, Size: fixed.I(16)})
+	lines, _ := (&LineWrapper{}).WrapParagraphF(WrapConfig{}, run.Advance/2, text, NewSliceIterator([]Output{run}))
+	if len(lines) < 2 {
+		t.Fatalf("short runs ignored width: %v", lines)
+	}
+}
+func TestWrapRunsWithGap(t *testing.T) {
+	text := []rune("a b c")
+	run := (&HarfbuzzShaper{}).Shape(Input{Text: text, RunStart: 4, RunEnd: 5, Face: benchEnFace, Size: fixed.I(16)})
+	var w LineWrapper
+	w.Prepare(WrapConfig{}, text, NewSliceIterator([]Output{run}))
+	line, done := w.WrapNextLine(100)
+	if !done || len(line.Line) != 1 || line.Line[0].Runes != run.Runes {
+		t.Fatalf("unexpected gap result: %+v, done %v", line, done)
+	}
+}
+
+func TestWrapShortRunsReserveTruncator(t *testing.T) {
+	text := []rune("abcd ef")
+	shaper := &HarfbuzzShaper{}
+	run := shaper.Shape(Input{Text: text, RunEnd: 4, Face: benchEnFace, Size: fixed.I(16)})
+	truncator := shaper.Shape(Input{Text: []rune("…"), RunEnd: 1, Face: benchEnFace, Size: fixed.I(16)})
+	config := WrapConfig{TruncateAfterLines: 1, Truncator: truncator}
+	lines, truncated := (&LineWrapper{}).WrapParagraphF(config, run.Advance, text, NewSliceIterator([]Output{run}))
+	if len(lines) != 1 || len(lines[0]) != 2 || truncated == 0 {
+		t.Fatalf("missing truncator: %+v, truncated %d", lines, truncated)
+	}
+	var advance fixed.Int26_6
+	for _, run := range lines[0] {
+		advance += run.Advance
+	}
+	if advance > run.Advance {
+		t.Fatalf("line with truncator exceeds width: %v > %v", advance, run.Advance)
+	}
+}
+
+func TestWrappingWithoutExtents(t *testing.T) {
+	face := loadOpentypeFont(t, "../font/testdata/UbuntuMono-R.ttf")
+	for _, text := range []string{"abcdef", "ab cd ", "ab\ncd", "ab\u00a0cd"} {
+		input := Input{Text: []rune(text), RunEnd: len([]rune(text)), Face: face, Size: fixed.I(16), Script: language.Latin}
+		var shaper HarfbuzzShaper
+		full, lean := shaper.Shape(input), shaper.ShapeNoExtents(input)
+		for _, trim := range []bool{true, false} {
+			config := WrapConfig{BreakPolicy: Always, DisableTrailingWhitespaceTrim: !trim}
+			want, _ := (&LineWrapper{}).WrapParagraph(config, 16, input.Text, NewSliceIterator([]Output{full}))
+			got, _ := (&LineWrapper{}).WrapParagraph(config, 16, input.Text, NewSliceIterator([]Output{lean}))
+			if len(got) != len(want) {
+				t.Fatalf("%q: got %d lines, want %d", text, len(got), len(want))
+			}
+			for i := range want {
+				for j := range want[i] {
+					if got[i][j].Runes != want[i][j].Runes || got[i][j].Advance != want[i][j].Advance {
+						t.Fatalf("%q: inconsistent line %d advances or coverage", text, i)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestVerticalWrappingAndTruncation(t *testing.T) {
+	face := loadOpentypeFont(t, "../font/testdata/UbuntuMono-R.ttf")
+	text := []rune("abcdef")
+	for _, direction := range []di.Direction{di.DirectionTTB, di.DirectionBTT} {
+		for _, sideways := range []bool{false, true} {
+			direction.SetSideways(sideways)
+			input := Input{Text: text, RunEnd: len(text), Face: face, Size: fixed.I(16), Script: language.Latin, Direction: direction}
+			var shaper HarfbuzzShaper
+			out := shaper.Shape(input)
+			width := advanceWidth(out.Advance) / 3
+			for _, runs := range [][]Output{{out}, cutRunInto(out.copy(), 2)} {
+				config := WrapConfig{Direction: direction, BreakPolicy: Always}
+				lines, _ := (&LineWrapper{}).WrapParagraphF(config, width, text, NewSliceIterator(runs))
+				if len(lines) != 3 {
+					t.Fatalf("direction %d: got %d lines, want 3", direction, len(lines))
+				}
+				for _, line := range lines {
+					var advance fixed.Int26_6
+					for _, run := range line {
+						advance += advanceWidth(run.Advance)
+					}
+					if advance > width {
+						t.Fatalf("vertical line %v exceeds %v", advance, width)
+					}
+				}
+				input.Text, input.RunEnd = []rune("x"), 1
+				config.Truncator = shaper.Shape(input)
+				config.TruncateAfterLines = 1
+				lines, truncated := (&LineWrapper{}).WrapParagraphF(config, width, text, NewSliceIterator(runs))
+				if truncated != 5 || len(lines) != 1 {
+					t.Fatalf("vertical truncation: got %d truncated and %d lines", truncated, len(lines))
+				}
+			}
+		}
+	}
+}
+
+func TestSegmentShapeWrapNestedBidi(t *testing.T) {
+	text := []rune("abc אבג 123 דהו xyz")
+	var seg Segmenter
+	var shaper HarfbuzzShaper
+	inputs := seg.Split(Input{Text: text, RunEnd: len(text), Size: fixed.I(16)}, fixedFontmap{benchEnFace})
+	var runs []Output
+	for _, input := range inputs {
+		out := shaper.Shape(input)
+		if out.Level != input.Level {
+			t.Fatal("lost embedding level during shaping")
+		}
+		runs = append(runs, out)
+	}
+	lines, _ := (&LineWrapper{}).WrapParagraph(WrapConfig{}, 1000, text, NewSliceIterator(runs))
+	// runs are in logical order: "abc ", "אבג ", "123", " דהו ", "xyz"
+	tu.Assert(t, len(lines[0]) == 5)
+	before := lines[0][1].VisualIndex
+	digits := lines[0][2].VisualIndex
+	after := lines[0][3].VisualIndex
+	if !(after < digits && digits < before) {
+		t.Fatalf("nested RTL text should order second Hebrew run, digits, first Hebrew run; got %d, %d, %d", after, digits, before)
+	}
+}
+
+func TestWrappedBidiWhitespaceLevel(t *testing.T) {
+	face := loadOpentypeFont(t, "../font/testdata/UbuntuMono-R.ttf")
+	for _, paragraphDir := range []di.Direction{di.DirectionLTR, di.DirectionRTL} {
+		text := []rune("ab  cd")
+		direction, level, base := di.DirectionRTL, bidi.Level(1), bidi.Level(0)
+		if paragraphDir == di.DirectionRTL {
+			direction, level, base = di.DirectionLTR, 2, 1
+		}
+		var shaper HarfbuzzShaper
+		run := shaper.Shape(Input{Text: text, RunEnd: len(text), Size: fixed.I(16), Face: face, Direction: direction, Level: level, Script: language.Latin})
+		width := advanceWidth(run.Advance) * 4 / 6
+		config := WrapConfig{Direction: paragraphDir, DisableTrailingWhitespaceTrim: true}
+		lines, _ := (&LineWrapper{}).WrapParagraphF(config, width, text, NewSliceIterator([]Output{run}))
+		if len(lines) != 2 || len(lines[0]) != 2 {
+			t.Fatalf("expected split content and trailing spaces: %v", lines)
+		}
+		content, spaces := lines[0][0], lines[0][1]
+		if content.Runes != (Range{Offset: 0, Count: 2}) || content.Level != level || spaces.Runes != (Range{Offset: 2, Count: 2}) || spaces.Level != base || spaces.Direction != paragraphDir {
+			t.Fatalf("bad L1 reset: content %+v, spaces %+v", content, spaces)
+		}
+		if paragraphDir == di.DirectionLTR && spaces.Glyphs[0].ClusterIndex != 2 || paragraphDir == di.DirectionRTL && spaces.Glyphs[0].ClusterIndex != 3 {
+			t.Fatal("trailing spaces retain old glyph ordering")
+		}
+		if lines[1][0].Level != level {
+			t.Fatal("line cut discarded embedding level")
+		}
+	}
+}
+
+func TestBidiWhitespaceFastPathAndClusters(t *testing.T) {
+	var shaper HarfbuzzShaper
+	for _, text := range []string{"ab  ", "  "} {
+		input := Input{Text: []rune(text), RunEnd: len(text), Face: benchEnFace, Size: fixed.I(16), Direction: di.DirectionRTL, Level: 1}
+		run := shaper.Shape(input)
+		lines, _ := (&LineWrapper{}).WrapParagraph(WrapConfig{DisableTrailingWhitespaceTrim: true}, 1000, input.Text, NewSliceIterator([]Output{run}))
+		last := lines[0][len(lines[0])-1]
+		if last.Level != 0 || last.Direction != di.DirectionLTR || last.Runes.Count != 2 {
+			t.Fatalf("%q: fast path did not reset trailing whitespace: %+v", text, last)
+		}
+	}
+	// A formatting character can share a cluster with a visible character.
+	// L1 must neither split that cluster nor duplicate its glyphs.
+	wrapper := LineWrapper{text: []rune{'a', '\u200d', ' '}}
+	line := Line{{Level: 1, Direction: di.DirectionRTL, Runes: Range{Count: 3}, Glyphs: []Glyph{
+		{ClusterIndex: 2, RuneCount: 1, GlyphCount: 1},
+		{ClusterIndex: 0, RuneCount: 2, GlyphCount: 1},
+	}}}
+	line = wrapper.resetTrailingBidiWhitespace(line)
+	if len(line) != 2 || line[0].Runes != (Range{Count: 2}) || len(line[0].Glyphs) != 1 || line[1].Runes != (Range{Offset: 2, Count: 1}) || len(line[1].Glyphs) != 1 {
+		t.Fatalf("split a cluster during L1: %+v", line)
+	}
+}
+
+func TestBidiTruncatorLevel(t *testing.T) {
+	var shaper HarfbuzzShaper
+	text := []rune("abcdef")
+	run := shaper.Shape(Input{Text: text, RunEnd: len(text), Face: benchEnFace, Size: fixed.I(16), Level: 2})
+	truncator := shaper.Shape(Input{Text: []rune("x"), RunEnd: 1, Face: benchEnFace, Size: fixed.I(16), Direction: di.DirectionRTL, Level: 1})
+	config := WrapConfig{Direction: di.DirectionRTL, BreakPolicy: Always, TruncateAfterLines: 1, Truncator: truncator}
+	lines, truncated := (&LineWrapper{}).WrapParagraphF(config, run.Advance/2, text, NewSliceIterator([]Output{run}))
+	line := lines[0]
+	if truncated == 0 || len(line) != 2 || line[0].Level != 2 || line[1].Level != 1 || line[1].VisualIndex != 0 {
+		t.Fatalf("lost cut or truncator levels: %+v", line)
+	}
+}
+
+func TestBidiTrailingSpaceFitsLine(t *testing.T) {
+	for _, tc := range []struct {
+		text      string
+		direction di.Direction
+	}{{"אבג דהו", di.DirectionLTR}, {"abc def", di.DirectionRTL}} {
+		text := []rune(tc.text)
+		var seg Segmenter
+		var shaper HarfbuzzShaper
+		inputs := seg.Split(Input{Text: text, RunEnd: len(text), Size: fixed.I(16), Direction: tc.direction}, fixedFontmap{benchEnFace})
+		var runs []Output
+		var wordWidth fixed.Int26_6
+		for _, input := range inputs {
+			run := shaper.Shape(input)
+			for _, glyph := range run.Glyphs {
+				if glyph.ClusterIndex < 3 {
+					wordWidth += glyph.Advance
+				}
+			}
+			runs = append(runs, run)
+		}
+		lines, _ := (&LineWrapper{}).WrapParagraphF(WrapConfig{Direction: tc.direction}, wordWidth, text, NewSliceIterator(runs))
+		var firstCount int
+		for _, run := range lines[0] {
+			firstCount += run.Runes.Count
+		}
+		if len(lines) != 2 || firstCount != 4 {
+			t.Fatalf("%q: trailing reset space should fit after first word: got %d lines, first covers %d runes", tc.text, len(lines), firstCount)
+		}
+	}
+}
+
+func TestBidiWhitespaceMeasurement(t *testing.T) {
+	for _, tc := range []struct {
+		space rune
+		level bidi.Level
+		want  fixed.Int26_6
+	}{{' ', 1, 10}, {' ', 0, 11}, {'\u00a0', 1, 11}} {
+		run := Output{Level: tc.level, Direction: di.DirectionRTL, Advance: 11, Glyphs: []Glyph{
+			{ClusterIndex: 1, GlyphCount: 1, RuneCount: 1, Advance: 1},
+			{ClusterIndex: 0, GlyphCount: 1, RuneCount: 1, Advance: 10, Width: 10},
+		}}
+		if got := run.advanceSpaceAware(di.DirectionLTR, []rune{'a', tc.space}); got != tc.want {
+			t.Errorf("space %U level %d: got %v, want %v", tc.space, tc.level, got, tc.want)
+		}
+	}
+}
+
+// wrapAllLines wraps the prepared paragraph of l, alternating the given
+// widths line by line, and returns copies of the wrapped lines.
+func wrapAllLines(l *LineWrapper, widths []int) []WrappedLine {
+	var lines []WrappedLine
+	for i := 0; ; i++ {
+		line, done := l.WrapNextLine(widths[i%len(widths)])
+		cp := line
+		cp.Line = nil
+		for _, run := range line.Line {
+			cp.Line = append(cp.Line, run.copy())
+		}
+		lines = append(lines, cp)
+		if done {
+			return lines
+		}
+	}
+}
+
+// TestPrepareSegmented checks that wrapping with a segmenter initialized once
+// and reused for every wrapping gives the same lines as Prepare,
+// across widths, break policies, truncation and mandatory breaks.
+func TestPrepareSegmented(t *testing.T) {
+	latin := []rune(benchParagraphLatin)[:400]
+	withBreaks := append(append(append([]rune{}, latin[:90]...), []rune("\n\nshort\r\nline ")...), latin[90:]...)
+	texts := []struct {
+		name   string
+		text   []rune
+		dir    di.Direction
+		face   *font.Face
+		script language.Script
+	}{
+		{"latin", latin, di.DirectionLTR, benchEnFace, language.Latin},
+		{"breaks", withBreaks, di.DirectionLTR, benchEnFace, language.Latin},
+		{"arabic", []rune(benchParagraphArabic)[:400], di.DirectionRTL, benchArFace, language.Arabic},
+	}
+	var shaper HarfbuzzShaper
+	shape := func(text []rune) Output {
+		return shaper.Shape(Input{
+			Text: text, RunEnd: len(text), Direction: di.DirectionLTR,
+			Face: benchEnFace, Size: fixed.I(16), Script: language.Latin, Language: language.NewLanguage("EN"),
+		})
+	}
+	truncator := shape([]rune("…"))
+	configs := []WrapConfig{
+		{},
+		{BreakPolicy: Always},
+		{BreakPolicy: Never},
+		{DisableTrailingWhitespaceTrim: true},
+		{TruncateAfterLines: 1},
+		{TruncateAfterLines: 2, Truncator: truncator},
+		{TruncateAfterLines: 3, Truncator: truncator, TextContinues: true},
+		{TruncateAfterLines: 1, TextContinues: true, BreakPolicy: Never},
+	}
+
+	var segmented LineWrapper
+	for _, tc := range texts {
+		out := shaper.Shape(Input{
+			Text: tc.text, RunEnd: len(tc.text), Direction: tc.dir,
+			Face: tc.face, Size: fixed.I(16), Script: tc.script, Language: language.NewLanguage("EN"),
+		})
+		// The segmenter is initialized once for all the wrappings of the text.
+		var seg segmenter.Segmenter
+		seg.Init(tc.text)
+		for _, parts := range []int{1, 7} {
+			outs := cutRunInto(out, parts)
+			for ci, config := range configs {
+				config.Direction = tc.dir
+				for width := 0; width < 1500; width += 23 {
+					for _, widths := range [][]int{{width}, {width, width/2 + 40}} {
+						copied := make([]Output, len(outs))
+						for i := range outs {
+							copied[i] = outs[i].copy()
+						}
+						var fresh LineWrapper
+						fresh.Prepare(config, tc.text, NewSliceIterator(copied))
+						expected := wrapAllLines(&fresh, widths)
+
+						for i := range outs {
+							copied[i] = outs[i].copy()
+						}
+						segmented.PrepareSegmented(config, &seg, NewSliceIterator(copied))
+						got := wrapAllLines(&segmented, widths)
+						if !reflect.DeepEqual(expected, got) {
+							t.Fatalf("%s, %d parts, config %d, widths %v: PrepareSegmented lines differ from Prepare", tc.name, parts, ci, widths)
+						}
+					}
+				}
+			}
+		}
+		if seg.Len() != len(tc.text) {
+			t.Fatalf("segmenter modified by wrapping: %d runes, expected %d", seg.Len(), len(tc.text))
+		}
+	}
+}
+
+// TestWrapParagraphSegmentedInit checks that WrapParagraph gives the
+// same lines as Prepare and WrapNextLine.
+func TestWrapParagraphSegmentedInit(t *testing.T) {
+	text := append([]rune(benchParagraphLatin)[:300], []rune("\nend")...)
+	var shaper HarfbuzzShaper
+	out := shaper.Shape(Input{
+		Text: text, RunEnd: len(text), Direction: di.DirectionLTR,
+		Face: benchEnFace, Size: fixed.I(16), Script: language.Latin, Language: language.NewLanguage("EN"),
+	})
+	for _, parts := range []int{1, 5} {
+		outs := cutRunInto(out, parts)
+		for _, config := range []WrapConfig{{}, {TruncateAfterLines: 2}, {TruncateAfterLines: 1, TextContinues: true}} {
+			for width := 0; width < 3000; width += 37 {
+				copied := make([]Output, len(outs))
+				for i := range outs {
+					copied[i] = outs[i].copy()
+				}
+				var l LineWrapper
+				lines, truncated := l.WrapParagraph(config, width, text, NewSliceIterator(copied))
+				var got []Line
+				for _, line := range lines {
+					var cp Line
+					for _, run := range line {
+						cp = append(cp, run.copy())
+					}
+					got = append(got, cp)
+				}
+
+				for i := range outs {
+					copied[i] = outs[i].copy()
+				}
+				var fresh LineWrapper
+				fresh.Prepare(config, text, NewSliceIterator(copied))
+				var expected []Line
+				expectedTruncated := 0
+				for _, line := range wrapAllLines(&fresh, []int{width}) {
+					if line.Line != nil {
+						expected = append(expected, line.Line)
+					}
+					expectedTruncated = line.Truncated
+				}
+				if !reflect.DeepEqual(expected, got) || truncated != expectedTruncated {
+					t.Fatalf("%d parts, config %+v, width %d: WrapParagraph lines differ from Prepare", parts, config, width)
+				}
+			}
+		}
+	}
+}
+
+// BenchmarkWrappingWidths wraps a paragraph to several widths, as a layout
+// does when its size changes, computing the break opportunities for each
+// wrapping (Prepare), or once for all of them (PrepareSegmented).
+func BenchmarkWrappingWidths(b *testing.B) {
+	widths := []int{150, 300, 600}
+	for _, langInfo := range benchLangs {
+		for _, runes := range []int{100, 1000} {
+			text := langInfo.text[:runes]
+			var shaper HarfbuzzShaper
+			out := shaper.Shape(Input{
+				Text: text, RunEnd: runes, Direction: langInfo.dir, Face: langInfo.face,
+				Size: fixed.I(16), Script: langInfo.script, Language: langInfo.lang,
+			})
+			outs := cutRunInto(out, 10)
+			// Wrapping modifies the runs, so each wrapping gets a copy. Both
+			// benchmarks pay the same cost for it.
+			copied := make([]Output, len(outs))
+			fresh := func() RunIterator {
+				for i := range outs {
+					copied[i].Glyphs = append(copied[i].Glyphs[:0], outs[i].Glyphs...)
+					glyphs := copied[i].Glyphs
+					copied[i] = outs[i]
+					copied[i].Glyphs = glyphs
+				}
+				return NewSliceIterator(copied)
+			}
+			wrap := func(l *LineWrapper, width int) {
+				for done := false; !done; {
+					_, done = l.WrapNextLine(width)
+				}
+			}
+			b.Run(fmt.Sprintf("%drunes-%s/prepare", runes, langInfo.name), func(b *testing.B) {
+				var l LineWrapper
+				for i := 0; i < b.N; i++ {
+					for _, width := range widths {
+						l.Prepare(WrapConfig{}, text, fresh())
+						wrap(&l, width)
+					}
+				}
+			})
+			b.Run(fmt.Sprintf("%drunes-%s/segmented", runes, langInfo.name), func(b *testing.B) {
+				var l LineWrapper
+				var seg segmenter.Segmenter
+				seg.Init(text)
+				for i := 0; i < b.N; i++ {
+					for _, width := range widths {
+						l.PrepareSegmented(WrapConfig{}, &seg, fresh())
+						wrap(&l, width)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTrailingSpaceRTL(t *testing.T) {
+	text := []rune("نص حكيم له")
+	glyphs := []Glyph{
+		{Advance: fixed.I(5), ClusterIndex: 9, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(2), ClusterIndex: 8, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(3), ClusterIndex: 7, RuneCount: 1, GlyphCount: 1}, // space
+		{Advance: fixed.I(2), ClusterIndex: 6, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(4), ClusterIndex: 5, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(7), ClusterIndex: 4, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(7), ClusterIndex: 3, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(3), ClusterIndex: 2, RuneCount: 1, GlyphCount: 1}, // space
+		{Advance: fixed.I(14), ClusterIndex: 1, RuneCount: 1, GlyphCount: 1},
+		{Advance: fixed.I(2), ClusterIndex: 0, RuneCount: 1, GlyphCount: 1},
+	}
+	output := Output{Glyphs: glyphs, Direction: di.DirectionRTL, Runes: Range{0, len(text)}, Level: 1}
+	output.RecalculateAll()
+
+	var wr LineWrapper
+	wr.Prepare(WrapConfig{
+		Direction:   di.DirectionLTR, // overall direction of the text
+		BreakPolicy: Never,           // mimic the default pango behavior
+	}, text, NewSliceIterator([]Output{output}))
+	line, _ := wr.WrapNextLineF(fixed.I(41))
+	// the two words with the "last" space have advance 42, 39 without the space
+	tu.Assert(t, line.NextLine == 8)
 }

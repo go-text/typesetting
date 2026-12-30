@@ -298,6 +298,17 @@ func lookupScriptNaive(r rune) Script {
 	return Unknown
 }
 
+func TestLookupScriptASCII(t *testing.T) {
+	for r := rune(0); r < 128; r++ {
+		if got, want := LookupScript(r), lookupScriptNaive(r); got != want {
+			t.Fatalf("for %U, expected %s, got %s", r, want, got)
+		}
+	}
+	if LookupScript(-1) != Unknown {
+		t.Fatal("negative runes should have unknown script")
+	}
+}
+
 func TestFastLookup(t *testing.T) {
 	for _, r := range scriptsSample {
 		g1, g2 := lookupScriptNaive(r), LookupScript(r)
@@ -308,6 +319,13 @@ func TestFastLookup(t *testing.T) {
 }
 
 func BenchmarkLookupScript(b *testing.B) {
+	b.Run("ASCII", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			for _, r := range "The quick brown fox jumps over 13 lazy dogs." {
+				_ = LookupScript(r)
+			}
+		}
+	})
 	b.Run("naive", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			for _, r := range scriptsSample {

@@ -175,6 +175,20 @@ func TestGDEFBlocklist(t *testing.T) {
 	tu.Assert(t, ft.GDEF.GlyphClassDef == nil)
 }
 
+func TestHorizontalTypographicCenter(t *testing.T) {
+	face := &Face{Font: &Font{upem: 1000, hhea: &tables.Hhea{Ascender: 1160, Descender: -288}}}
+	face.os2.sTypoAscender = 880
+	face.os2.sTypoDescender = -120
+	// Typographic metrics locate the em box even when USE_TYPO_METRICS is
+	// unset and line spacing comes from hhea.
+	tu.Assert(t, face.LineMetric(HorizontalTypographicCenter) == 380)
+
+	face.os2 = os2{}
+	tu.Assert(t, face.LineMetric(HorizontalTypographicCenter) == 436)
+	face.hhea = nil
+	tu.Assert(t, face.LineMetric(HorizontalTypographicCenter) == 300)
+}
+
 func TestBitmapExtents(t *testing.T) {
 	ld := readFontFile(t, "bitmap/cherry-10-r.otb")
 	ft, err := NewFont(ld)
@@ -242,7 +256,7 @@ func TestNewFontIgnoresInvalidOptionalGlyf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if font.glyf != nil {
+	if font.glyf.len() != 0 {
 		t.Fatal("invalid optional glyf table was retained")
 	}
 }

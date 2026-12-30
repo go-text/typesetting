@@ -114,6 +114,9 @@ const (
 
 	CapHeight
 	XHeight
+
+	// Center of the horizontal typographic extents above the alphabetic baseline.
+	HorizontalTypographicCenter
 )
 
 // FontID represents an identifier of a font (possibly in a collection),
@@ -152,7 +155,7 @@ type Font struct {
 	post post         // optional
 	svg  svg          // optional
 
-	glyf   tables.Glyf
+	glyf   glyfTable
 	hmtx   tables.Hmtx
 	vmtx   tables.Vmtx
 	bitmap bitmap
@@ -263,7 +266,7 @@ func NewFont(ld *ot.Loader) (*Font, error) {
 	// NewFont drops an invalid glyf instead of failing. Only cmap, head and maxp
 	// are required, and the font stays usable for cmap and metrics queries.
 	if err == nil {
-		out.glyf, _ = tables.ParseGlyf(raw, loca)
+		out.glyf, _ = newGlyfTable(raw, loca)
 	}
 
 	out.bitmap = selectBitmapTable(ld)
