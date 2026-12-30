@@ -821,7 +821,7 @@ func TestShrinkingFontCache(t *testing.T) {
 		if want < 0 {
 			want = 0
 		}
-		if got := len(shaper.fonts.m); got != want {
+		if got := shaper.fonts.Len(); got != want {
 			t.Fatalf("size %d: retained %d fonts, want %d", size, got, want)
 		}
 	}

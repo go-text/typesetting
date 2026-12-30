@@ -6,9 +6,14 @@ import (
 	"github.com/go-text/typesetting/di"
 	ft "github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/harfbuzz"
+	"github.com/go-text/typesetting/internal/lru"
 	ucd "github.com/go-text/typesetting/internal/unicodedata"
 	"golang.org/x/image/math/fixed"
 )
+
+// defaultFontCacheSize is the size of the font cache of the zero value
+// of [HarfbuzzShaper].
+const defaultFontCacheSize = 32
 
 // HarfbuzzShaper implements the Shaper interface using harfbuzz.
 // Reusing this shaper type across multiple shaping operations is
@@ -17,7 +22,12 @@ import (
 type HarfbuzzShaper struct {
 	buf *harfbuzz.Buffer
 
-	fonts fontLRU
+	// fonts caches the harfbuzz fonts built from faces.
+	// A Face carries the variation coordinates.
+	fonts lru.Cache[*ft.Face, *harfbuzz.Font]
+	// fontCacheSizeOffset is added to [defaultFontCacheSize] to get the size
+	// of the cache, so that the zero value uses the default size.
+	fontCacheSizeOffset int
 
 	features []harfbuzz.Feature
 }
@@ -29,7 +39,7 @@ func (h *HarfbuzzShaper) SetFontCacheSize(size int) {
 	if size < 0 {
 		size = 0
 	}
-	h.fonts.maxSizeOffset = size - defaultFontCacheSize
+	h.fontCacheSizeOffset = size - defaultFontCacheSize
 }
 
 var _ Shaper = (*HarfbuzzShaper)(nil)
@@ -96,6 +106,7 @@ func (t *HarfbuzzShaper) shape(input Input, skipExtents bool) Output {
 	font, ok := t.fonts.Get(input.Face)
 	if !ok { // create a new font and cache it
 		font = harfbuzz.NewFont(input.Face)
+		t.fonts.MaxSize = defaultFontCacheSize + t.fontCacheSizeOffset
 		t.fonts.Put(input.Face, font)
 	}
 	// adjust the user provided fields. Size is in 26.6 units, the same

@@ -574,9 +574,7 @@ func TestCandidatesCache(t *testing.T) {
 			}
 		}
 	}
-	for _, ce := range fm.candidatesCache {
-		tu.Assert(t, ce.used != 0)
-	}
+	tu.Assert(t, fm.candidatesCache.Len() == candidatesCacheSize)
 }
 
 // TestCandidatesCacheFamiliesChanged checks that a query whose families slice
