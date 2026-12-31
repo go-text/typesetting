@@ -6,6 +6,7 @@
 package font
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -65,8 +66,9 @@ func ParseTTC(file Resource) ([]*Face, error) {
 		return nil, err
 	}
 	out := make([]*Face, len(lds))
+	var shared collectionCFF
 	for i, ld := range lds {
-		ft, err := NewFont(ld)
+		ft, err := newFont(ld, &shared)
 		if err != nil {
 			return nil, fmt.Errorf("reading font %d of collection: %s", i, err)
 		}
@@ -200,6 +202,10 @@ type Font struct {
 // An error is returned only when required tables 'cmap', 'head', 'maxp' are invalid (or missing).
 // More control on errors is available by using package [tables].
 func NewFont(ld *ot.Loader) (*Font, error) {
+	return newFont(ld, nil)
+}
+
+func newFont(ld *ot.Loader, shared *collectionCFF) (*Font, error) {
 	var (
 		out Font
 		err error
@@ -275,7 +281,7 @@ func NewFont(ld *ot.Loader) (*Font, error) {
 	sbix, _, _ := tables.ParseSbix(raw, out.nGlyphs)
 	out.sbix = newSbix(sbix)
 
-	out.cff, _ = loadCff(ld, out.nGlyphs)
+	out.cff, _ = loadCff(ld, out.nGlyphs, shared)
 	out.cff2, _ = loadCff2(ld, out.nGlyphs, len(out.fvar))
 
 	raw, _ = ld.RawTable(ot.MustNewTag("post"))
@@ -520,11 +526,28 @@ func selectBitmapTable(ld *ot.Loader) bitmap {
 	return nil
 }
 
+// Consecutive members of CJK collections often share the same large CFF
+// table. Keep one immutable parsed table for the duration of ParseTTC.
+// Reuse scratch only after a hit, when the new buffer can be discarded.
+// RawTableTo ignores scratch for a ResourceSlicer, whose views are read-only.
+type collectionCFF struct {
+	raw, scratch []byte
+	parsed       *cff.CFF
+}
+
 // return nil if the table is missing or invalid
-func loadCff(ld *ot.Loader, numGlyphs int) (*cff.CFF, error) {
-	raw, err := ld.RawTable(ot.MustNewTag("CFF "))
+func loadCff(ld *ot.Loader, numGlyphs int, shared *collectionCFF) (*cff.CFF, error) {
+	var dst []byte
+	if shared != nil {
+		dst = shared.scratch
+	}
+	raw, err := ld.RawTableTo(ot.MustNewTag("CFF "), dst)
 	if err != nil {
 		return nil, err
+	}
+	if shared != nil && shared.parsed != nil && len(shared.parsed.Charstrings) == numGlyphs && bytes.Equal(shared.raw, raw) {
+		shared.scratch = raw
+		return shared.parsed, nil
 	}
 	cff, err := cff.Parse(raw)
 	if err != nil {
@@ -533,6 +556,9 @@ func loadCff(ld *ot.Loader, numGlyphs int) (*cff.CFF, error) {
 
 	if N := len(cff.Charstrings); N != numGlyphs {
 		return nil, fmt.Errorf("invalid number of glyphs in CFF table (%d != %d)", N, numGlyphs)
+	}
+	if shared != nil {
+		*shared = collectionCFF{raw: raw, parsed: cff}
 	}
 	return cff, nil
 }
