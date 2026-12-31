@@ -33,7 +33,8 @@ type CFF struct {
 
 	// array of length 1 for non CIDFonts
 	// For CIDFonts, it can be safely indexed by `fdSelect` output
-	localSubrs [][][]byte
+	localSubrs   [][][]byte
+	privateHints []PrivateHints
 }
 
 // Parse parses a .cff font file.
@@ -205,7 +206,8 @@ func (p *cffParser) parse() ([]CFF, error) {
 		if !topDict.isCIDFont {
 			// Parse the Private DICT, whose location was found in the Top DICT.
 			var localSubrs [][]byte
-			localSubrs, err = p.parsePrivateDICT(topDict.privateDictOffset, topDict.privateDictLength)
+			out[i].privateHints = make([]PrivateHints, 1)
+			localSubrs, err = p.parsePrivateDICT(topDict.privateDictOffset, topDict.privateDictLength, &out[i].privateHints[0])
 			if err != nil {
 				return nil, err
 			}
@@ -232,13 +234,15 @@ func (p *cffParser) parse() ([]CFF, error) {
 					len(topDicts), indexExtent)
 			}
 			multiSubrs := make([][][]byte, len(topDicts))
+			hints := make([]PrivateHints, len(topDicts))
 			for i, topDict := range topDicts {
-				multiSubrs[i], err = p.parsePrivateDICT(topDict.privateDictOffset, topDict.privateDictLength)
+				multiSubrs[i], err = p.parsePrivateDICT(topDict.privateDictOffset, topDict.privateDictLength, &hints[i])
 				if err != nil {
 					return nil, err
 				}
 			}
 			out[i].localSubrs = multiSubrs
+			out[i].privateHints = hints
 		}
 	}
 
@@ -429,7 +433,8 @@ func (p *cffParser) parseFDSelect(offset int32, numGlyphs uint16) (fdSelect, err
 }
 
 // Parse Private DICT and the Local Subrs [Subroutines] INDEX
-func (p *cffParser) parsePrivateDICT(offset, length int32) ([][]byte, error) {
+func (p *cffParser) parsePrivateDICT(offset, length int32, hints *PrivateHints) ([][]byte, error) {
+	*hints = PrivateHints{BlueScale: 0.039625, BlueShift: 7, BlueFuzz: 1}
 	if length == 0 {
 		return nil, nil
 	}
@@ -440,10 +445,8 @@ func (p *cffParser) parsePrivateDICT(offset, length int32) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var (
-		psi  ps.Machine
-		priv privateDict
-	)
+	var psi ps.Machine
+	priv := privateDict{hints: hints}
 	if err = psi.Run(buf, nil, nil, &priv); err != nil {
 		return nil, err
 	}
@@ -676,6 +679,7 @@ var topDictOperators = [2][]topDictOperator{
 
 // privateDict contains fields specific to the Private DICT context.
 type privateDict struct {
+	hints       *PrivateHints
 	subrsOffset int32
 }
 
@@ -684,11 +688,21 @@ func (privateDict) Context() ps.Context { return ps.PrivateDict }
 // The Private DICT operators are defined by 5176.CFF.pdf Table 23 "Private
 // DICT Operators".
 func (priv *privateDict) Apply(state *ps.Machine, op ps.Operator) error {
+	args := state.ArgStack.Vals[:state.ArgStack.Top]
 	if !op.IsEscaped { // 1-byte operators.
 		switch op.Operator {
 		case 6, 7, 8, 9: // "BlueValues" "OtherBlues" "FamilyBlues" "FamilyOtherBlues"
+			if op.Operator == 6 {
+				priv.hints.BlueValues = append([]float64(nil), args...)
+			}
+			if op.Operator == 7 {
+				priv.hints.OtherBlues = append([]float64(nil), args...)
+			}
 			return state.ArgStack.PopN(-2)
 		case 10, 11, 20, 21: // "StdHW" "StdVW" "defaultWidthX" "nominalWidthX"
+			if op.Operator == 10 && len(args) > 0 {
+				priv.hints.StdHW = args[len(args)-1]
+			}
 			return state.ArgStack.PopN(1)
 		case 19: // "Subrs" pop 1
 			if state.ArgStack.Top < 1 {
@@ -700,8 +714,24 @@ func (priv *privateDict) Apply(state *ps.Machine, op ps.Operator) error {
 	} else { // 2-byte operators. The first byte is the escape byte.
 		switch op.Operator {
 		case 9, 10, 11, 14, 17, 18, 19: // "BlueScale" "BlueShift" "BlueFuzz" "ForceBold" "LanguageGroup" "ExpansionFactor" "initialRandomSeed"
+			if len(args) > 0 {
+				v := args[len(args)-1]
+				switch op.Operator {
+				case 9:
+					priv.hints.BlueScale = v
+				case 10:
+					priv.hints.BlueShift = v
+				case 11:
+					priv.hints.BlueFuzz = v
+				case 17:
+					priv.hints.LanguageGroup = int(v)
+				}
+			}
 			return state.ArgStack.PopN(1)
 		case 12, 13: //  "StemSnapH"  "StemSnapV"
+			if op.Operator == 12 {
+				priv.hints.StemSnapH = append([]float64(nil), args...)
+			}
 			return state.ArgStack.PopN(-2)
 		}
 	}

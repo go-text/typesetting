@@ -18,6 +18,10 @@ var machinePool = sync.Pool{New: func() any { return new(ps.Machine) }}
 // LoadGlyph parses the glyph charstring to compute segments and path bounds.
 // It returns an error if the glyph is invalid or if decoding the charstring fails.
 func (f *CFF) LoadGlyph(glyph tables.GlyphID) ([]ot.Segment, ps.PathBounds, error) {
+	return f.loadGlyph(glyph, nil)
+}
+
+func (f *CFF) loadGlyph(glyph tables.GlyphID, hints *GlyphHints) ([]ot.Segment, ps.PathBounds, error) {
 	if int(glyph) >= len(f.Charstrings) {
 		return nil, ps.PathBounds{}, errGlyph
 	}
@@ -41,6 +45,12 @@ func (f *CFF) LoadGlyph(glyph tables.GlyphID) ([]ot.Segment, ps.PathBounds, erro
 		}
 	}
 
+	if hints != nil {
+		if int(index) < len(f.privateHints) {
+			hints.Private = f.privateHints[index].clone()
+		}
+		loader.hints = hints
+	}
 	subrs := f.localSubrs[index]
 	err = psi.Run(f.Charstrings[glyph], subrs, f.globalSubrs, &loader)
 	return loader.cs.Segments, loader.cs.Bounds, err
@@ -48,7 +58,8 @@ func (f *CFF) LoadGlyph(glyph tables.GlyphID) ([]ot.Segment, ps.PathBounds, erro
 
 // type2CharstringHandler implements operators needed to fetch Type2 charstring metrics
 type type2CharstringHandler struct {
-	cs ps.CharstringReader
+	hints *GlyphHints
+	cs    ps.CharstringReader
 }
 
 func (type2CharstringHandler) Context() ps.Context { return ps.Type2Charstring }
@@ -73,12 +84,32 @@ func (met *type2CharstringHandler) Apply(state *ps.Machine, op ps.Operator) erro
 		case 4: // vmoveto
 			err = met.cs.Vmoveto(state)
 		case 1, 18: // hstem, hstemhm
+			if met.hints != nil {
+				if err := met.hints.stems(state.ArgStack.Vals[:state.ArgStack.Top]); err != nil {
+					return err
+				}
+			}
 			met.cs.Hstem(state)
 		case 3, 23: // vstem, vstemhm
 			met.cs.Vstem(state)
 		case 19, 20: // hintmask, cntrmask
 			// variable number of arguments, but always even
 			// for xxxmask, if there are arguments on the stack, then this is an impliied stem
+			if met.hints != nil {
+				if len(met.hints.Masks) >= 1024 {
+					return errors.New("too many CFF hint masks")
+				}
+				bits, err := met.cs.ReadHintmask(state)
+				if err != nil {
+					return err
+				}
+				met.hints.Masks = append(met.hints.Masks, HintMask{
+					Segment: len(met.cs.Segments),
+					Bits:    bits,
+					Counter: op.Operator == 20,
+				})
+				return nil
+			}
 			met.cs.Hintmask(state)
 			// the stack is managed by the previous call
 			return nil
