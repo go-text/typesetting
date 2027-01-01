@@ -294,21 +294,16 @@ func (it *skippingIterator) next() (_ bool, unsafeTo int) {
 }
 
 func (it *skippingIterator) prev() (_ bool, unsafeFrom int) {
-	stop := 0
-	outInfo, infoL := it.c.buffer.outInfo, it.c.buffer.Info
-	L := len(outInfo)
-	for it.idx > stop {
+	// Forward substitutions build outInfo. Reverse substitutions and positioning
+	// work in place, and outInfo may still hold the input of a previous lookup.
+	buffer := it.c.buffer
+	glyphs := buffer.Info
+	if buffer.haveOutput {
+		glyphs = buffer.outInfo
+	}
+	for it.idx > 0 {
 		it.idx--
-		var info *GlyphInfo
-		if it.idx < L {
-			info = &outInfo[it.idx]
-		} else {
-			// we are in "position mode" : outInfo is not used anymore
-			// in the C implementation, outInfo and info now are sharing the same storage
-			info = &infoL[it.idx]
-		}
-
-		switch it.match(info) {
+		switch it.match(&glyphs[it.idx]) {
 		case match:
 			if len(it.matchGlyphDataArray) != 0 {
 				it.matchGlyphDataStart++
