@@ -45,3 +45,29 @@ func TestApplyGPOSMarksRejectsMalformedBaseAnchor(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyGPOSPair2SecondGlyphInClassZero(t *testing.T) {
+	data, _, err := tables.ParsePairPosData2([]byte{
+		0, 2, 0, 18, 0, 4, 0, 0, 0, 24, 0, 24, 0, 1, 0, 1, // header, XAdvance only
+		0xFF, 0xCE, // class (0, 0): -50
+		0, 1, 0, 1, 0, 1, // coverage: glyph 1
+		0, 1, 0, 0, 0, 0, // empty class definition
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := NewBuffer()
+	buffer.Props.Direction = LeftToRight
+	buffer.Info = []GlyphInfo{{Glyph: 1}, {Glyph: 2}}
+	buffer.Pos = make([]GlyphPosition, 2)
+	c := otApplyContext{buffer: buffer, direction: LeftToRight, font: &Font{
+		face: font.NewFace(&font.Font{}), faceUpem: 1000, XScale: 1000, YScale: 1000,
+	}}
+	c.iterInput.idx = 1
+	if !c.applyGPOSPair2(data) {
+		t.Fatal("pair with a class 0 second glyph was not applied")
+	}
+	if got := buffer.Pos[0].XAdvance; got != -50 {
+		t.Fatalf("XAdvance = %d, want -50", got)
+	}
+}

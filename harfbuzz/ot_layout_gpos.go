@@ -369,12 +369,8 @@ func (c *otApplyContext) applyGPOSPair2(inner tables.PairPosData2) bool {
 	skippyIter := &c.iterInput
 
 	glyphID := buffer.cur(0).Glyph
-	class2, ok2 := inner.ClassDef2.Class(gID(buffer.Info[skippyIter.idx].Glyph))
-	if !ok2 {
-		buffer.unsafeToConcat(buffer.idx, skippyIter.idx+1)
-		return false
-	}
-
+	// glyphs not listed in a ClassDef are in class 0, which has its own values
+	class2, _ := inner.ClassDef2.Class(gID(buffer.Info[skippyIter.idx].Glyph))
 	class1, _ := inner.ClassDef1.Class(gID(glyphID))
 	vals := inner.Record(class1, class2)
 
