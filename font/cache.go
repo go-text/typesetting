@@ -1,32 +1,42 @@
 package font
 
-type glyphExtents struct {
-	valid   bool
-	extents GlyphExtents
+// Each block has one validity bit per glyph. Keep the bits together so a
+// ppem or variation change can invalidate the cache without visiting blocks.
+const extentsBlockSize = 64
+
+type extentsCache struct {
+	blocks []*[extentsBlockSize]GlyphExtents
+	valid  []uint64
 }
 
-type extentsCache []glyphExtents
-
-func (ec extentsCache) get(gid GID) (GlyphExtents, bool) {
-	if int(gid) >= len(ec) {
+func (ec *extentsCache) get(gid GID) (GlyphExtents, bool) {
+	block, bit := gid/extentsBlockSize, gid%extentsBlockSize
+	if uint(block) >= uint(len(ec.valid)) || ec.valid[block]&(1<<bit) == 0 {
 		return GlyphExtents{}, false
 	}
-	ge := ec[gid]
-	return ge.extents, ge.valid
+	return ec.blocks[block][bit], true
 }
 
-func (ec extentsCache) set(gid GID, extents GlyphExtents) {
-	if int(gid) >= len(ec) {
+func (ec *extentsCache) set(gid GID, extents GlyphExtents, nGlyphs int) {
+	if uint(gid) >= uint(nGlyphs) {
 		return
 	}
-	ec[gid].valid = true
-	ec[gid].extents = extents
+	// Some faces only need advances. Others may use a small part of a large font.
+	if ec.blocks == nil {
+		n := (nGlyphs + extentsBlockSize - 1) / extentsBlockSize
+		ec.blocks = make([]*[extentsBlockSize]GlyphExtents, n)
+		ec.valid = make([]uint64, n)
+	}
+	block, bit := gid/extentsBlockSize, gid%extentsBlockSize
+	if ec.blocks[block] == nil {
+		ec.blocks[block] = new([extentsBlockSize]GlyphExtents)
+	}
+	ec.blocks[block][bit] = extents
+	ec.valid[block] |= 1 << bit
 }
 
-func (ec extentsCache) reset() {
-	for i := range ec {
-		ec[i] = glyphExtents{}
-	}
+func (ec *extentsCache) reset() {
+	clear(ec.valid)
 }
 
 func (f *Face) GlyphExtents(glyph GID) (GlyphExtents, bool) {
@@ -35,7 +45,7 @@ func (f *Face) GlyphExtents(glyph GID) (GlyphExtents, bool) {
 	}
 	e, ok := f.glyphExtentsRaw(glyph)
 	if ok {
-		f.extentsCache.set(glyph, e)
+		f.extentsCache.set(glyph, e, f.nGlyphs)
 	}
 	return e, ok
 }
