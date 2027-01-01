@@ -317,7 +317,8 @@ func getRequiredFeature(g *font.Layout, scriptIndex, languageIndex int) (uint16,
 
 // getFeatureLookupsWithVar fetches a list of all lookups enumerated for the specified feature, in
 // the given table, enabled at the specified variations index.
-// it returns the basic feature if `variationsIndex == noVariationsIndex`
+// it returns the basic feature if `variationsIndex == noVariationsIndex`, or if the matching
+// variations record does not substitute the feature
 func getFeatureLookupsWithVar(table *font.Layout, featureIndex uint16, variationsIndex int) []uint16 {
 	if featureIndex == NoFeatureIndex {
 		return nil
@@ -334,7 +335,9 @@ func getFeatureLookupsWithVar(table *font.Layout, featureIndex uint16, variation
 			return sub.AlternateFeature.LookupListIndices
 		}
 	}
-	return nil
+
+	// the feature is not substituted
+	return table.Features[featureIndex].LookupListIndices
 }
 
 // tests whether a specified lookup index in the specified face would

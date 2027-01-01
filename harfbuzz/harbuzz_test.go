@@ -277,6 +277,30 @@ func TestShapePlanCacheVariations(t *testing.T) {
 	assertEqualInt(t, 1117, int(shape(900)))
 }
 
+func TestFeatureVariationsKeepOtherFeatures(t *testing.T) {
+	// at heavy weights, Commissioner has a matching feature variations record,
+	// which does not list the features forming the ligatures
+	fnt := NewFont(font.NewFace(openFontFileTT(t, "common/Commissioner-VF.ttf")))
+	for _, weight := range []float32{400, 900} {
+		fnt.SetVarCoordsDesign([]float32{weight, 0, 0, 0})
+		for _, test := range []struct {
+			text  string
+			glyph GID
+		}{
+			{"fi", 473},
+			{"ffl", 472},
+		} {
+			buffer := NewBuffer()
+			buffer.AddRunes([]rune(test.text), 0, -1)
+			buffer.Props = SegmentProperties{Direction: LeftToRight, Script: language.Latin, Language: "en"}
+			buffer.Shape(fnt, nil)
+			if len(buffer.Info) != 1 || buffer.Info[0].Glyph != test.glyph {
+				t.Errorf("weight %g: expected ligature %d for %q, got %v", weight, test.glyph, test.text, buffer.Info)
+			}
+		}
+	}
+}
+
 func TestInvisibleGlyph(t *testing.T) {
 	fnt := NewFont(font.NewFace(openFontFile(t, "perf_reference/fonts/Roboto-Regular.ttf")))
 	buffer := NewBuffer()
