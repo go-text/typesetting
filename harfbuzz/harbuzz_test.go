@@ -261,6 +261,32 @@ func TestApplyForwardBufferGrowth(t *testing.T) {
 	tu.AssertC(t, fmt.Sprint(got) == "[10 20 21 10 20 21]", fmt.Sprint(got))
 }
 
+func TestBacktrackAfterGlyphSubstitution(t *testing.T) {
+	b := NewBuffer()
+	b.Info = []GlyphInfo{{Glyph: 1, Mask: 1}, {Glyph: 3, Mask: 1}}
+	var c otApplyContext
+	c.reset(0, NewFont(font.NewFace(&font.Font{})), b)
+
+	check := func(stage string) {
+		t.Helper()
+		if ok, _ := c.matchBacktrack([]uint16{2}, matchGlyph); !ok {
+			t.Errorf("%s: did not match the replacement glyph", stage)
+		}
+		if ok, _ := c.matchBacktrack([]uint16{1}, matchGlyph); ok {
+			t.Errorf("%s: matched the original glyph", stage)
+		}
+	}
+
+	b.clearOutput()
+	b.replaceGlyphIndex(2)
+	check("forward substitution")
+
+	// A subsequent reverse chaining lookup starts at the last glyph and works in place.
+	b.swapBuffers()
+	b.idx = len(b.Info) - 1
+	check("reverse substitution")
+}
+
 func TestShapePlanCacheVariations(t *testing.T) {
 	// Commissioner substitutes '$' through an 'rvrn' feature variation at heavy weights
 	fnt := NewFont(font.NewFace(openFontFileTT(t, "common/Commissioner-VF.ttf")))
