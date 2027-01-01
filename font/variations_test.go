@@ -65,6 +65,7 @@ func TestVar(t *testing.T) {
 
 func TestGlyphExtentsVar(t *testing.T) {
 	font := loadFont(t, "common/SourceSans-VF-HVAR.ttf")
+	face := NewFace(font)
 
 	for _, test := range []struct {
 		coord    float32
@@ -74,9 +75,7 @@ func TestGlyphExtentsVar(t *testing.T) {
 		{500, GlyphExtents{XBearing: 50, YBearing: 667, Width: 592, Height: -679}},
 		{900, GlyphExtents{XBearing: 44, YBearing: 662, Width: 630, Height: -674}},
 	} {
-		coords := font.NormalizeVariations([]float32{test.coord})
-		face := NewFace(font)
-		face.coords = coords
+		face.SetCoords(font.NormalizeVariations([]float32{test.coord}))
 
 		ext, _ := face.GlyphExtents(2)
 
@@ -88,6 +87,60 @@ func TestGlyphExtentsVar(t *testing.T) {
 
 		tu.Assert(t, ext == test.expected)
 	}
+}
+
+func TestExtentsCache(t *testing.T) {
+	const n = 194
+	face := NewFace(&Font{nGlyphs: n})
+	cache := &face.extentsCache
+	face.SetPpem(12, 12)
+	if cache.blocks != nil || cache.valid != nil {
+		t.Fatal("allocated extents before first use")
+	}
+	// Zero extents, adjacent blocks, an unused block and a partial last block.
+	for _, gid := range []GID{0, 63, 64, 193, n} {
+		cache.set(gid, GlyphExtents{Width: float32(gid)}, n)
+	}
+	if cache.blocks[2] != nil {
+		t.Fatal("allocated an unused block")
+	}
+	for gid := GID(0); gid <= n; gid++ {
+		got, ok := cache.get(gid)
+		want := gid == 0 || gid == 63 || gid == 64 || gid == 193
+		if ok != want || ok && got.Width != float32(gid) {
+			t.Fatalf("glyph %d: got %v, %t", gid, got, ok)
+		}
+	}
+
+	face.SetPpem(24, 24)
+	for gid := GID(0); gid < n; gid++ {
+		if _, ok := cache.get(gid); ok {
+			t.Fatalf("stale extents for glyph %d", gid)
+		}
+	}
+}
+
+func BenchmarkGlyphExtentsVar(b *testing.B) {
+	face := NewFace(loadFont(b, "common/NotoSansCJKjp-VF.otf"))
+	gid, ok := face.NominalGlyph('日')
+	if !ok {
+		b.Fatal("missing glyph")
+	}
+	if _, ok := face.GlyphExtents(gid); !ok {
+		b.Fatal("missing glyph extents")
+	}
+	coords := [][]VarCoord{{0}, {0x4000}}
+	b.Run("Alternating", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			face.SetCoords(coords[i%2])
+			face.GlyphExtents(gid)
+		}
+	})
+	b.Run("Cached", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			face.GlyphExtents(gid)
+		}
+	})
 }
 
 func TestGetDefaultCoords(t *testing.T) {
