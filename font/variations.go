@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/go-text/typesetting/font/opentype/tables"
 )
@@ -47,61 +48,73 @@ func (mv mvar) getVar(tag Tag, coords []VarCoord) float32 {
 
 // ---------------------------------- gvar ----------------------------------
 
+// gvar gives access to the variations of the glyphs.
+//
+// As in glyfTable, the variations of a glyph are parsed when it is first used:
+// variable fonts have thousands of glyphs, and their variations take much more
+// memory unpacked than in the table.
 type gvar struct {
-	sharedTuples         [][]VarCoord       // with size tupleCount x axisCount
-	variations           [][]tupleVariation // with length glyphCount
-	sharedTupleActiveIdx []int              // with length tupleCount
+	sharedTuples         [][]VarCoord // with size tupleCount x axisCount
+	sharedTupleActiveIdx []int        // with length tupleCount
+
+	data      []byte   // the GlyphVariationData array
+	offsets   []uint32 // one offset per glyph, plus the end of the last glyph
+	axisCount int
+
+	// cache holds the variations already parsed, with length glyphCount. It is
+	// shared by all the Faces of a Font, hence the atomic access.
+	cache []atomic.Pointer[[]tupleVariation]
 }
 
-// checkTupleAxisCount returns an error if the tuple is present and its
-// number of values differs from the number of axes in fvar.
-func checkTupleAxisCount(t tables.Tuple, axisCount int) error {
-	if t.Values != nil && len(t.Values) != axisCount {
-		return fmt.Errorf("gvar: invalid number of axis (%d != %d)", len(t.Values), axisCount)
+// newGvar checks the header, the shared tuples and the offsets of the table,
+// like [tables.ParseGvar], without parsing the variations of the glyphs.
+func newGvar(table []byte, glyphCount, axisCount int) (gvar, error) {
+	const headerSize = 20
+	if L := len(table); L < headerSize {
+		return gvar{}, fmt.Errorf("invalid 'gvar' table: EOF: expected length: %d, got %d", headerSize, L)
 	}
-	return nil
-}
+	sharedTupleCount := int(binary.BigEndian.Uint16(table[6:]))
+	sharedTuplesOffset := binary.BigEndian.Uint32(table[8:])
+	longOffsets := binary.BigEndian.Uint16(table[14:])&1 != 0
+	dataOffset := binary.BigEndian.Uint32(table[16:])
+	if got := int(binary.BigEndian.Uint16(table[4:])); got != axisCount {
+		return gvar{}, fmt.Errorf("invalid 'gvar' table: invalid number of axis (%d != %d)", got, axisCount)
+	}
+	if got := int(binary.BigEndian.Uint16(table[12:])); got != glyphCount {
+		return gvar{}, fmt.Errorf("invalid 'gvar' table: mismatch in glyphs count (%d != %d)", got, glyphCount)
+	}
+	if L := uint64(len(table)); uint64(sharedTuplesOffset) > L || uint64(dataOffset) > L {
+		return gvar{}, errors.New("invalid 'gvar' table: invalid offsets")
+	}
 
-func newGvar(table tables.Gvar, glyf glyfTable, axisCount int) (gvar, error) {
-	if len(table.GlyphVariationDatas) != glyf.len() {
-		return gvar{}, fmt.Errorf("invalid 'gvar' table: mismatch in glyphs count")
+	if sharedTuplesOffset == 0 { // null offset
+		sharedTupleCount = 0
 	}
-	for _, ts := range table.SharedTuples.SharedTuples {
-		if err := checkTupleAxisCount(ts, axisCount); err != nil {
-			return gvar{}, err
-		}
+	shared, _, err := tables.ParseSharedTuples(table[sharedTuplesOffset:], sharedTupleCount, axisCount)
+	if err != nil {
+		return gvar{}, fmt.Errorf("invalid 'gvar' table: %s", err)
 	}
-	for _, vs := range table.GlyphVariationDatas {
-		for _, h := range vs.TupleVariationHeaders {
-			for _, t := range [3]tables.Tuple{h.PeakTuple, h.IntermediateTuples[0], h.IntermediateTuples[1]} {
-				if err := checkTupleAxisCount(t, axisCount); err != nil {
-					return gvar{}, err
-				}
-			}
+	offsets, err := tables.ParseLoca(table[headerSize:], glyphCount, longOffsets)
+	if err != nil {
+		return gvar{}, fmt.Errorf("invalid 'gvar' table: %s", err)
+	}
+	data := table[dataOffset:]
+	for i := range glyphCount {
+		if start, end := offsets[i], offsets[i+1]; start > end || uint64(end) > uint64(len(data)) {
+			return gvar{}, fmt.Errorf("invalid 'gvar' table: invalid offsets for glyph %d: [%d, %d] (length %d)", i, start, end, len(data))
 		}
 	}
 
 	out := gvar{
-		sharedTuples:         make([][]VarCoord, len(table.SharedTuples.SharedTuples)),
-		variations:           make([][]tupleVariation, len(table.GlyphVariationDatas)),
-		sharedTupleActiveIdx: make([]int, len(table.SharedTuples.SharedTuples)),
+		sharedTuples:         make([][]VarCoord, len(shared.SharedTuples)),
+		sharedTupleActiveIdx: make([]int, len(shared.SharedTuples)),
+		data:                 data,
+		offsets:              offsets,
+		axisCount:            axisCount,
+		cache:                make([]atomic.Pointer[[]tupleVariation], glyphCount),
 	}
-	for i, ts := range table.SharedTuples.SharedTuples {
+	for i, ts := range shared.SharedTuples {
 		out.sharedTuples[i] = ts.Values
-	}
-	for i, vs := range table.GlyphVariationDatas {
-		tvs := make([]tupleVariation, len(vs.TupleVariationHeaders))
-		for j, header := range vs.TupleVariationHeaders {
-			tvs[j].TupleVariationHeader = header
-		}
-
-		pointsNumberCountAll := glyf.pointCount(tables.GlyphID(i)) + phantomCount
-		err := parseGlyphVariationSerializedData(vs.SerializedData,
-			vs.HasSharedPointNumbers(), pointsNumberCountAll, false, tvs)
-		if err != nil {
-			return gvar{}, err
-		}
-		out.variations[i] = tvs
 	}
 
 	// For shared tuples that only have one axis active, share the index of
@@ -122,6 +135,38 @@ func newGvar(table tables.Gvar, glyf glyfTable, axisCount int) (gvar, error) {
 	}
 
 	return out, nil
+}
+
+// variations returns the variations of the given glyph, which must be less than
+// len(gvar.cache). [pointCount] is its number of points, including the phantom ones.
+// A malformed glyph has no variations.
+func (gvar *gvar) variations(glyph gID, pointCount int) []tupleVariation {
+	if cached := gvar.cache[glyph].Load(); cached != nil {
+		return *cached
+	}
+	out, err := gvar.parseVariations(glyph, pointCount)
+	if err != nil {
+		out = nil
+	}
+	gvar.cache[glyph].Store(&out)
+	return out
+}
+
+func (gvar *gvar) parseVariations(glyph gID, pointCount int) ([]tupleVariation, error) {
+	start, end := gvar.offsets[glyph], gvar.offsets[glyph+1]
+	if start == end {
+		return nil, nil
+	}
+	data, _, err := tables.ParseGlyphVariationData(gvar.data[start:end], gvar.axisCount)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tupleVariation, len(data.TupleVariationHeaders))
+	for i, header := range data.TupleVariationHeaders {
+		out[i].TupleVariationHeader = header
+	}
+	err = parseGlyphVariationSerializedData(data.SerializedData, data.HasSharedPointNumbers(), pointCount, false, out)
+	return out, err
 }
 
 type tupleVariation struct {
@@ -364,15 +409,15 @@ func unpackDeltas(data []byte, pointNumbersCount int) ([]int16, error) {
 }
 
 // update `points` in place
-func (gvar gvar) applyDeltasToPoints(glyph gID, coords []VarCoord, points []contourPoint) {
+func (gvar *gvar) applyDeltasToPoints(glyph gID, coords []VarCoord, points []contourPoint) {
 	// adapted from harfbuzz/src/hb-ot-var-gvar-table.hh
 	const phantomOnly = false
 
-	if int(glyph) >= len(gvar.variations) { // should not happend
+	if int(glyph) >= len(gvar.cache) { // should not happend
 		return
 	}
 
-	varData := gvar.variations[glyph]
+	varData := gvar.variations(glyph, len(points))
 
 	// keep a copy of the original points for the inferred deltas.
 	// Only tuples that reference a subset of the points need it.

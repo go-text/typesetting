@@ -38,7 +38,6 @@ func TestGlyfTableMatchesParseGlyf(t *testing.T) {
 		for gid, want := range eager {
 			got := lazy.glyph(tables.GlyphID(gid))
 			tu.AssertC(t, reflect.DeepEqual(got, want), filename)
-			tu.AssertC(t, lazy.pointCount(tables.GlyphID(gid)) == pointNumbersCount(want), filename)
 		}
 	}
 }
@@ -56,7 +55,6 @@ func TestGlyfTableKeepsValidGlyphsOfMalformedFont(t *testing.T) {
 	simple, ok := glyf.glyph(0).Data.(tables.SimpleGlyph)
 	tu.Assert(t, ok && len(simple.Points) == 1)
 	tu.Assert(t, glyf.glyph(1).Data == nil)
-	tu.Assert(t, glyf.pointCount(1) == 0)
 }
 
 func TestNewGlyfTableChecksLoca(t *testing.T) {
