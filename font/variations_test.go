@@ -4,10 +4,12 @@ package font
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
 
 	td "github.com/go-text/typesetting-utils/opentype"
@@ -189,12 +191,19 @@ func TestInvalidGVAR(t *testing.T) {
 
 	raw, err = ld.RawTable(ot.MustNewTag("gvar"))
 	tu.AssertNoErr(t, err)
-	gvar, _, err := tables.ParseGvar(raw)
+	gvar, err := newGvar(raw, glyf.len(), 1)
 	tu.AssertNoErr(t, err)
-	// check that newGvar does not crash..
-	_, err = newGvar(gvar, glyf, 1)
-	// ... and reports an error
-	tu.Assert(t, err != nil)
+	// check that the variations which do not match their glyph do not crash..
+	invalid := 0
+	for gid := range glyf.cache {
+		pointCount := pointNumbersCount(glyf.glyph(gID(gid))) + phantomCount
+		if _, err := gvar.parseVariations(gID(gid), pointCount); err != nil {
+			invalid++
+			// ... and are ignored
+			tu.Assert(t, gvar.variations(gID(gid), pointCount) == nil)
+		}
+	}
+	tu.Assert(t, invalid > 0)
 }
 
 func TestCFF2Var(t *testing.T) {
@@ -792,30 +801,91 @@ func TestPointNumbersBounds(t *testing.T) {
 	tu.Assert(t, len(pts) == 1 && pts[0] == 5)
 }
 
-func TestGvarAxisCountMismatch(t *testing.T) {
-	table := tables.Gvar{SharedTuples: tables.SharedTuples{SharedTuples: []tables.Tuple{{Values: []tables.Coord{0, 0}}}}}
-	_, err := newGvar(table, glyfTable{}, 1)
-	tu.Assert(t, err != nil)
-	_, err = newGvar(table, glyfTable{}, 2)
+// buildGvar returns a 'gvar' table with two axes, one shared tuple, and the given
+// GlyphVariationData.
+func buildGvar(glyphs ...[]byte) []byte {
+	const headerSize, tupleSize = 20, 4
+	tuples := headerSize + 4*(len(glyphs)+1)
+	out := binary.BigEndian.AppendUint16(nil, 1)
+	out = binary.BigEndian.AppendUint16(out, 0)
+	out = binary.BigEndian.AppendUint16(out, 2) // axisCount
+	out = binary.BigEndian.AppendUint16(out, 1) // sharedTupleCount
+	out = binary.BigEndian.AppendUint32(out, uint32(tuples))
+	out = binary.BigEndian.AppendUint16(out, uint16(len(glyphs)))
+	out = binary.BigEndian.AppendUint16(out, 1) // long offsets
+	out = binary.BigEndian.AppendUint32(out, uint32(tuples+tupleSize))
+	offset := 0
+	for _, glyph := range glyphs {
+		out = binary.BigEndian.AppendUint32(out, uint32(offset))
+		offset += len(glyph)
+	}
+	out = binary.BigEndian.AppendUint32(out, uint32(offset))
+	out = append(out, 0, 0, 0x40, 0) // the shared tuple (0, 1)
+	for _, glyph := range glyphs {
+		out = append(out, glyph...)
+	}
+	return out
+}
+
+func TestGvarInvalidTable(t *testing.T) {
+	table := buildGvar(nil, nil)
+	_, err := newGvar(table, 2, 2)
 	tu.AssertNoErr(t, err)
+	_, err = newGvar(table, 2, 1) // number of axis
+	tu.Assert(t, err != nil)
+	_, err = newGvar(table, 3, 2) // number of glyphs
+	tu.Assert(t, err != nil)
+	for L := range table {
+		_, err = newGvar(table[:L], 2, 2)
+		tu.Assert(t, err != nil)
+	}
+	table[20+3] = 1 // the first glyph starts after its end
+	_, err = newGvar(table, 2, 2)
+	tu.Assert(t, err != nil)
 }
 
 func TestGvarInvalidSerializedData(t *testing.T) {
-	table := tables.Gvar{
-		SharedTuples: tables.SharedTuples{SharedTuples: []tables.Tuple{{Values: []tables.Coord{0, 16384}}}},
-		GlyphVariationDatas: []tables.GlyphVariationData{
-			{
-				TupleVariationHeaders: []tables.TupleVariationHeader{{VariationDataSize: 9}},
-				SerializedData:        []byte{7, 1, 0, 0, 0, 0, 0, 0, 0},
-			},
-			{TupleVariationHeaders: []tables.TupleVariationHeader{{VariationDataSize: 1}}},
-		},
-	}
-	gv, err := newGvar(table, glyfTable{loca: []uint32{0, 0, 0}}, 2)
-	tu.Assert(t, err != nil)
-	// NewFont ignores optional-table errors, so an error in a later glyph
-	// must leave no partially initialized variations behind.
+	gv, err := newGvar(buildGvar(
+		// one tuple variation, with a delta of 1 for the X of the first phantom point
+		[]byte{0, 1, 0, 8, 0, 9, 0, 0, 7, 1, 0, 0, 0, 0, 0, 0, 0},
+		// serialized data shorter than in its header
+		[]byte{0, 1, 0, 8, 0, 1, 0, 0},
+	), 2, 2)
+	tu.AssertNoErr(t, err)
+	coords := []VarCoord{0, 8192}
 	points := make([]contourPoint, phantomCount)
-	gv.applyDeltasToPoints(0, []VarCoord{0, 8192}, points)
+	gv.applyDeltasToPoints(0, coords, points)
+	tu.Assert(t, points[0].X == 0.5)
+	// an invalid glyph is not varied, and does not change the others
+	points = make([]contourPoint, phantomCount)
+	gv.applyDeltasToPoints(1, coords, points)
 	tu.Assert(t, points[0].X == 0)
+}
+
+// The variations are parsed on demand and shared by the faces of a font.
+func TestGvarConcurrentFaces(t *testing.T) {
+	ft := loadFont(t, "common/Commissioner-VF.ttf")
+	outlines := func(ft *Font) (out []GlyphData) {
+		face := NewFace(ft)
+		face.SetVariations([]Variation{{Tag: ot.MustNewTag("wght"), Value: 600}})
+		for gid := 0; gid < ft.nGlyphs; gid++ {
+			out = append(out, face.GlyphData(GID(gid)))
+		}
+		return out
+	}
+	want := outlines(ft)
+	ft = loadFont(t, "common/Commissioner-VF.ttf")
+	var wg sync.WaitGroup
+	got := make([][]GlyphData, 4)
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i] = outlines(ft)
+		}()
+	}
+	wg.Wait()
+	for _, g := range got {
+		tu.Assert(t, reflect.DeepEqual(g, want))
+	}
 }

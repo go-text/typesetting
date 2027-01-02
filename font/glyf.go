@@ -3,7 +3,6 @@
 package font
 
 import (
-	"encoding/binary"
 	"fmt"
 	"sync/atomic"
 
@@ -65,28 +64,4 @@ func (g glyfTable) glyph(gid tables.GlyphID) tables.Glyph {
 	}
 	g.cache[gid].Store(&out)
 	return out
-}
-
-// pointCount returns the same as pointNumbersCount(g.glyph(gid)), but only
-// parses the header of simple glyphs.
-func (g glyfTable) pointCount(gid tables.GlyphID) int {
-	start, end := g.loca[gid], g.loca[gid+1]
-	data := g.data[start:end]
-	if len(data) < 10 {
-		return 0
-	}
-	contours := int16(binary.BigEndian.Uint16(data))
-	if contours < 0 {
-		return pointNumbersCount(g.glyph(gid))
-	}
-	if contours == 0 {
-		return 0
-	}
-	// endPtsOfContours follows the 10 bytes header; the last one gives the
-	// number of points.
-	last := 10 + 2*(int(contours)-1)
-	if len(data) < last+2 {
-		return 0
-	}
-	return int(binary.BigEndian.Uint16(data[last:])) + 1
 }
